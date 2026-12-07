@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+"""Cardinal Verifier — defense-only, read-only compensating-control audit.
+
+Implements the checks in §5.2–5.3 of the Cardinal Labs academic paper
+("Measuring the Reach of a Single Flaw…", Dec 2026 draft):
+
+  • Network write allowlist
+  • Protocol write-blocking
+  • Logic and setpoint integrity
+  • Firmware-signing readiness (advisory)
+
+Consumes exported configs and a snapshot of controller state. Sends no
+traffic to any device, writes nothing to devices, and contains no exploit
+or attack code. Outputs a pass/fail matrix, evidence lines, HTML/PDF/PNG
+reports, and an in-toto-style Ed25519-signed attestation (§7).
+
+Fleet mode (--fleet) verifies several simulated sites and emits a summary
+aligned with §6 metrics (coverage, per-site verdicts).
+"""
+from __future__ import annotations
+import argparse, html, ipaddress, json, subprocess, sys
+from datetime import datetime
+from pathlib import Path
+
+from attestation import (
+    VERIFIER_VERSION, make_run_attestation, verify_envelope, sha256_file,
+)
+
+ROOT = Path(__file__).resolve().parent
+CONFIGS = ROOT / "configs"
+REPORTS = ROOT / "reports"
+ATTEST = REPORTS / "attestations"
+FLEET_DIR = CONFIGS / "fleet"
+POLL_BOUND_SECONDS = 60
+QUANTUM_VULNERABLE = {
+    "RSA-2048", "RSA-3072", "RSA-4096",
+    "ECDSA-P256", "ECDSA-P384", "ECDSA-P521",
+    "Ed25519", "Ed448", "DSA",
+}
+
+
+def load_json(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def safety_tags(baseline: dict) -> list[str]:
+    return list(baseline.get("safety_relevant_tags") or [
+        "CL_DOSING_SP", "HI_LEVEL_ALARM_EN", "HI_LEVEL_SP",
+        "LO_CL_ALARM_EN", "LO_CL_SP", "ALARM_HORN_EN",
+    ])
+
+
+# ── §5.2 Control checks ──────────────────────────────────────────────
+
+def check_network_write_allowlist(state: dict) -> dict:
+    """Network write allowlist: every permitted write source must be a
+    single approved engineering/HMI host. Any broader entry fails."""
+    hmi = ipaddress.ip_address(state["network"]["hmi_ip"])
+    evidence = []
+    ok = True
+    for net in state["network"]["modbus_write_allow"]:
+        n = ipaddress.ip_network(net, strict=False)
+        evidence.append(f"allow write from {n} ({n.num_addresses:,} addresses)")
+        if n.num_addresses > 1 or hmi not in n:
+            ok = False
+    evidence.append(f"required: only approved HMI {hmi}/32")
+    return {
+        "id": "C1",
+        "name": "Network write allowlist",
+        "verdict": "PASS" if ok else "FAIL",
+        "summary": (
+            "Only the approved HMI may write to the controller"
+            if ok else
+            "Allowlist too broad: any host in the permitted range can write to the controller"
+        ),
+        "evidence": evidence,
+    }
+
+
+def check_protocol_write_blocking(state: dict, baseline: dict) -> dict:
+    """Protocol write-blocking: Modbus-aware proxy enabled; blocks FC
+    05/06/15/16 for every safety-relevant register; exempts only approved sources."""
+    p = state["dpi_proxy"]
+    safety = safety_tags(baseline)
+    missing = [t for t in safety if t not in p.get("protected_tags", [])]
+    fcs_ok = set(p.get("block_write_fcs", [])) >= {5, 6, 15, 16}
+    hmi = state["network"]["hmi_ip"]
+    exempt = p.get("exempt_sources", [])
+    exempt_ok = set(exempt) <= {hmi} and hmi in exempt
+    ok = bool(p.get("enabled")) and not missing and fcs_ok and exempt_ok
+    evidence = [
+        f"proxy enabled: {p.get('enabled')}",
+        f"write function codes blocked: {sorted(p.get('block_write_fcs', []))}",
+        f"safety tags protected: {len(safety) - len(missing)}/{len(safety)}"
+        + (f" (missing {missing})" if missing else ""),
+        f"exempt sources: {exempt}",
+        f"required exempt set: [{hmi!r}] only",
+    ]
+    return {
+        "id": "C2",
+        "name": "Protocol write-blocking",
+        "verdict": "PASS" if ok else "FAIL",
+        "summary": (
+            "Safety-relevant registers are write-protected except from the approved HMI"
+            if ok else
+            "Protocol write-blocking does not fully match the baseline predicates"
+        ),
+        "evidence": evidence,
+    }
+
+
+def check_logic_and_setpoint_integrity(state: dict, baseline: dict) -> dict:
+    """Logic and setpoint integrity: fingerprint, firmware, baselined
+    setpoints match; monitor enabled within poll bound; every change-log
+    entry references an approved MOC."""
+    m = state["integrity_monitor"]
+    live = state["plc_live"]
+    drift = []
+    live_fp = live.get("logic_fingerprint") or live.get("logic_crc")
+    base_fp = baseline.get("logic_fingerprint") or baseline.get("logic_crc")
+    if live_fp != base_fp:
+        drift.append(f"logic fingerprint {live_fp} != baseline {base_fp}")
+    if live.get("firmware") != baseline.get("firmware"):
+        drift.append(f"firmware {live.get('firmware')} != baseline {baseline.get('firmware')}")
+    for k, v in baseline.get("tags", {}).items():
+        if live.get("tags", {}).get(k) != v:
+            drift.append(f"{k}: live {live.get('tags', {}).get(k)} != baseline {v}")
+    unapproved = [c for c in state.get("change_log", []) if not c.get("moc")]
+    poll = m.get("poll_seconds", 9999)
+    ok = (
+        bool(m.get("enabled"))
+        and poll <= POLL_BOUND_SECONDS
+        and not drift
+        and not unapproved
+    )
+    evidence = [
+        f"monitor enabled: {m.get('enabled')}, poll every {poll}s (bound ≤{POLL_BOUND_SECONDS}s), alerts to {m.get('alert_channel')}",
+        (
+            f"logic fingerprint {live_fp} matches baseline; firmware {live.get('firmware')}"
+            if not drift else "; ".join(drift)
+        ),
+        f"{len(state.get('change_log', []))} change-log entr(y/ies), {len(unapproved)} without approved MOC",
+        f"baseline {baseline.get('baseline_id')} v{baseline.get('baseline_version', '?')}",
+    ]
+    return {
+        "id": "C3",
+        "name": "Logic and setpoint integrity",
+        "verdict": "PASS" if ok else "FAIL",
+        "summary": (
+            "Running logic and safety setpoints match the approved golden baseline"
+            if ok else
+            "Drift from golden baseline, monitor misconfigured, or unapproved change"
+        ),
+        "evidence": evidence,
+    }
+
+
+def check_firmware_signing_readiness(state: dict, baseline: dict) -> dict:
+    """§5.3 Firmware-signing readiness (advisory): record the public-key
+    algorithm that signs firmware and flag quantum-vulnerable schemes.
+    Also report whether the device's update path is known to accept a
+    post-quantum signature."""
+    live = state.get("plc_live", {})
+    scheme = live.get("fw_signing") or baseline.get("fw_signing") or "unknown"
+    accepts_pqc = bool(live.get("update_path_accepts_pqc",
+                                baseline.get("update_path_accepts_pqc", False)))
+    vulnerable = scheme in QUANTUM_VULNERABLE
+    targets = baseline.get("pqc_target_schemes", ["LMS-SHA256/192", "ML-DSA-87"])
+    evidence = [
+        f"firmware {live.get('firmware') or baseline.get('firmware')}",
+        f"signing scheme: {scheme}",
+        f"quantum-vulnerable under NIST IR 8547 / CNSA 2.0 planning: {vulnerable}",
+        f"update path known to accept a post-quantum signature: {accepts_pqc}",
+        f"migration targets (advisory): {', '.join(targets)}",
+        "CNSA 2.0 selects SP 800-208 stateful hash-based schemes for software/firmware signing; NSA recommends LMS with SHA-256/192; ML-DSA is the general-purpose standardized signature",
+    ]
+    if vulnerable and not accepts_pqc:
+        summary = (
+            f"Firmware signed with {scheme} (quantum-vulnerable); "
+            f"update path not known to accept a post-quantum signature — migration planning required"
+        )
+        verdict = "ADVISORY"
+    elif vulnerable and accepts_pqc:
+        summary = (
+            f"Firmware still signed with {scheme}, but update path accepts a post-quantum signature"
+        )
+        verdict = "ADVISORY"
+    else:
+        summary = f"Firmware signed with {scheme}; update path accepts PQC: {accepts_pqc}"
+        verdict = "ADVISORY"
+    return {
+        "id": "C4",
+        "name": "Firmware-signing readiness",
+        "verdict": verdict,
+        "summary": summary,
+        "evidence": evidence,
+    }
+
+
+CHECKS = (
+    check_network_write_allowlist,
+    check_protocol_write_blocking,
+    check_logic_and_setpoint_integrity,
+    check_firmware_signing_readiness,
+)
+
+
+def run_checks(state: dict, baseline: dict) -> list[dict]:
+    out = []
+    out.append(check_network_write_allowlist(state))
+    out.append(check_protocol_write_blocking(state, baseline))
+    out.append(check_logic_and_setpoint_integrity(state, baseline))
+    out.append(check_firmware_signing_readiness(state, baseline))
+    return out
+
+
+# ── Reporting ────────────────────────────────────────────────────────
+
+COLOR = {
+    "PASS": "#1a7f37",
+    "FAIL": "#cf222e",
+    "ADVISORY": "#9a6700",
+    "N/A": "#6e7781",
+}
+
+
+def badge(verdict: str) -> str:
+    return (
+        f'<span style="background:{COLOR.get(verdict,"#6e7781")};color:#fff;'
+        f'padding:2px 10px;border-radius:4px;font-weight:700;font-size:12px">'
+        f'{html.escape(verdict)}</span>'
+    )
+
+
+def render_report(runs: list[tuple[str, list[dict]]], *,
+                  baseline: dict, extra_html: str = "",
+                  title: str = "Compensating-Control Verification Report") -> str:
+    now = datetime.now().strftime("%Y-%m-%d %H:%M ET")
+    # matrix
+    names = [c["name"] for c in runs[0][1]]
+    ids = [c["id"] for c in runs[0][1]]
+    rows = ""
+    for i, (cid, name) in enumerate(zip(ids, names)):
+        rows += f"<tr><td><b>{html.escape(cid)}</b> {html.escape(name)}</td>"
+        for _, findings in runs:
+            rows += f"<td style='text-align:center'>{badge(findings[i]['verdict'])}</td>"
+        rows += "</tr>"
+
+    detail = ""
+    for label, findings in runs:
+        detail += f"<h3>{html.escape(label)}</h3>"
+        for f in findings:
+            detail += (
+                f"<div class='c'><b>{badge(f['verdict'])}</b> "
+                f"<b>{html.escape(f['id'])}</b> {html.escape(f['name'])}: "
+                f"{html.escape(f['summary'])}<ul>"
+                + "".join(f"<li><code>{html.escape(e)}</code></li>" for e in f["evidence"])
+                + "</ul></div>"
+            )
+
+    safety = "".join(
+        f"<tr><td><code>{html.escape(t)}</code></td>"
+        f"<td>{html.escape(str(baseline['tags'][t]))}</td></tr>"
+        for t in safety_tags(baseline) if t in baseline.get("tags", {})
+    )
+
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"/>
+<title>Cardinal Verifier — {html.escape(title)}</title>
+<style>
+  @page {{ size: Letter; margin: 0.55in; }}
+  body {{ font-family: 'DejaVu Sans', Helvetica, Arial, sans-serif; color:#1b1f24;
+         font-size:13px; line-height:1.45; margin:0; padding:28px; }}
+  h1 {{ font-size:20px; margin:0 0 4px; color:#0b3d5c; }}
+  h2 {{ font-size:14px; margin:16px 0 6px; color:#0b3d5c;
+        border-bottom:2px solid #0b3d5c; padding-bottom:3px; }}
+  h3 {{ font-size:13px; margin:12px 0 4px; }}
+  .sub {{ color:#57606a; font-size:12px; margin-bottom:12px; }}
+  .tag {{ display:inline-block; background:#0b3d5c; color:#fff; padding:2px 8px;
+          border-radius:3px; font-size:11px; letter-spacing:0.04em; }}
+  .banner {{ background:#fff8c5; border:1px solid #d4a72c; padding:8px 10px;
+             border-radius:4px; font-size:12px; margin:8px 0 14px; }}
+  table {{ border-collapse:collapse; width:100%; margin:6px 0 10px; }}
+  th, td {{ border:1px solid #d0d7de; padding:6px 8px; text-align:left; vertical-align:top; }}
+  th {{ background:#f6f8fa; font-size:12px; }}
+  .c {{ margin:6px 0 10px; }}
+  code {{ font-size:11.5px; }}
+  .foot {{ margin-top:14px; font-size:11px; color:#57606a;
+           border-top:1px solid #d0d7de; padding-top:8px; }}
+</style></head><body>
+<div class="tag">CARDINAL LABS · VERIFIER v{html.escape(VERIFIER_VERSION)}</div>
+<h1>{html.escape(title)}</h1>
+<div class="sub">{html.escape(baseline.get('plant','Cardinal Demo Water Plant'))}
+ · baseline {html.escape(str(baseline.get('baseline_id')))} v{html.escape(str(baseline.get('baseline_version','1')))}
+ · generated {html.escape(now)}
+ · defense-only, read-only</div>
+<div class="banner">Illustrative simulation on a lab model (§5.5). No real operator, device, or network was contacted. Outputs are illustrations, not field results. Field validation stages F1–F4 are planned (§12); none is in place.</div>
+
+<h2>1. Golden baseline — safety-relevant tags</h2>
+<table>
+<tr><th>Tag</th><th>Approved value (MOC)</th></tr>
+{safety}
+</table>
+<p style="font-size:12px;color:#57606a">Logic fingerprint {html.escape(str(baseline.get('logic_fingerprint')))} · firmware {html.escape(str(baseline.get('firmware')))} · signing {html.escape(str(baseline.get('fw_signing')))}. {html.escape(baseline.get('logic_fingerprint_note',''))}</p>
+
+<h2>2. Pass / fail matrix (§5.4)</h2>
+<table>
+<tr><th>Check</th>{''.join(f'<th>{html.escape(l)}</th>' for l,_ in runs)}</tr>
+{rows}
+</table>
+
+<h2>3. Findings and evidence</h2>
+{detail}
+
+{extra_html}
+
+<div class="foot">
+Cardinal Labs · Applied research lab for OT/ICS compensating-control verification.<br>
+Checks: Network write allowlist · Protocol write-blocking · Logic and setpoint integrity · Firmware-signing readiness (advisory).<br>
+Each run is also packaged as an in-toto-style Ed25519-signed attestation (§7). A third party holding the same input digests can rerun the verifier; the attestation does not claim the site is secure in any general sense (§7.3).
+</div>
+</body></html>"""
+
+
+def html_to_pdf_png(html_path: Path, pdf_path: Path, png_path: Path) -> None:
+    cmd = [
+        "google-chrome", "--headless=new", "--disable-gpu", "--no-sandbox",
+        "--allow-file-access-from-files",
+        f"--print-to-pdf={pdf_path}",
+        "--print-to-pdf-no-header",
+        f"file://{html_path.resolve()}",
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    if not pdf_path.exists():
+        (html_path.parent / "pdf_error.txt").write_text(r.stdout + "\n" + r.stderr)
+        return
+    # PNG preview via pdftoppm
+    subprocess.run(
+        ["pdftoppm", "-png", "-r", "140", "-singlefile", str(pdf_path),
+         str(png_path.with_suffix(""))],
+        check=False, capture_output=True, text=True, timeout=60,
+    )
+
+
+def write_attestation_for_run(
+    *,
+    run_label: str,
+    state_path: Path,
+    baseline_path: Path,
+    findings: list[dict],
+    baseline: dict,
+    state: dict,
+    out_name: str,
+) -> Path:
+    ATTEST.mkdir(parents=True, exist_ok=True)
+    env = make_run_attestation(
+        run_label=run_label,
+        baseline_path=baseline_path,
+        input_paths=[state_path],
+        findings=findings,
+        site_id=state.get("site_id") or baseline.get("site_id", "demo"),
+        controller_id=state.get("controller_id") or baseline.get("controller_id", "PLC-1"),
+        baseline_id=str(baseline.get("baseline_id", "MOC-0001")),
+        baseline_version=str(baseline.get("baseline_version", "1.0")),
+    )
+    out = ATTEST / out_name
+    out.write_text(json.dumps(env, indent=2) + "\n")
+    # self-check
+    verify_envelope(env)
+    return out
+
+
+# ── Modes ────────────────────────────────────────────────────────────
+
+def run_dual(baseline_path: Path) -> int:
+    baseline = load_json(baseline_path)
+    before_path = CONFIGS / "state_before.json"
+    after_path = CONFIGS / "state_after.json"
+    before = load_json(before_path)
+    after = load_json(after_path)
+    f_before = run_checks(before, baseline)
+    f_after = run_checks(after, baseline)
+
+    runs = [
+        (before.get("label", "Run 1: as found"), f_before),
+        (after.get("label", "Run 2: after fix"), f_after),
+    ]
+    for label, findings in runs:
+        print(label)
+        for f in findings:
+            print(f"  {f['verdict']:9} {f['id']} {f['name']}: {f['summary']}")
+
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    html_path = REPORTS / "verification_report.html"
+    pdf_path = REPORTS / "verification_report.pdf"
+    png_path = REPORTS / "verification_report.png"
+
+    # Sign attestations over immutable inputs only (baseline + state), then
+    # write the final report that references those envelopes. Report is never
+    # a subject, so rewriting it after signing cannot invalidate digests.
+    a1 = write_attestation_for_run(
+        run_label=before.get("label", "Run 1: as found"),
+        state_path=before_path, baseline_path=baseline_path,
+        findings=f_before, baseline=baseline, state=before,
+        out_name="run1_as_found.intoto.json",
+    )
+    a2 = write_attestation_for_run(
+        run_label=after.get("label", "Run 2: after fix"),
+        state_path=after_path, baseline_path=baseline_path,
+        findings=f_after, baseline=baseline, state=after,
+        out_name="run2_after_fix.intoto.json",
+    )
+
+    extra = f"""
+<h2>4. Attestation artifacts (§7)</h2>
+<p style="font-size:12px">Subjects are the golden baseline and the run's input state file (immutable). The report itself is an output and is not hashed into the envelope.</p>
+<table>
+<tr><th>Run</th><th>Envelope</th><th>SHA-256</th></tr>
+<tr><td>Run 1: as found</td><td><code>{html.escape(a1.name)}</code></td>
+    <td><code>{sha256_file(a1)}</code></td></tr>
+<tr><td>Run 2: after fix</td><td><code>{html.escape(a2.name)}</code></td>
+    <td><code>{sha256_file(a2)}</code></td></tr>
+</table>
+<p style="font-size:12px">Verify offline: <code>python attestation.py verify reports/attestations/&lt;envelope&gt;.json</code></p>
+"""
+    html_path.write_text(render_report(runs, baseline=baseline, extra_html=extra))
+    html_to_pdf_png(html_path, pdf_path, png_path)
+
+    print(f"\nreport html: {html_path}")
+    print(f"report pdf:  {pdf_path if pdf_path.exists() else 'MISSING'}")
+    print(f"report png:  {png_path if png_path.exists() else 'MISSING'}")
+    print(f"attestation: {a1}")
+    print(f"attestation: {a2}")
+    return 0
+
+
+def run_fleet(baseline_path: Path) -> int:
+    """§6 fleet-scale demo: verify several simulated site configs, summarize."""
+    baseline = load_json(baseline_path)
+    sites = sorted(FLEET_DIR.glob("*.json"))
+    if not sites:
+        print("no fleet configs in", FLEET_DIR, file=sys.stderr)
+        return 1
+
+    fleet_runs = []
+    attest_rows = []
+    coverage_numer = 0
+    coverage_denom = 0
+    print("=== Fleet verification (§6) ===")
+    for path in sites:
+        state = load_json(path)
+        findings = run_checks(state, baseline)
+        label = state.get("label") or path.stem
+        fleet_runs.append((label, findings))
+        print(f"\n{label}  [{state.get('site_id')}/{state.get('controller_id')}] vendor={state.get('vendor')}")
+        for f in findings:
+            print(f"  {f['verdict']:9} {f['id']} {f['name']}")
+            coverage_denom += 1
+            if f["verdict"] in ("PASS", "FAIL", "ADVISORY"):
+                coverage_numer += 1
+        env_path = write_attestation_for_run(
+            run_label=label, state_path=path, baseline_path=baseline_path,
+            findings=findings, baseline=baseline, state=state,
+            out_name=f"fleet_{path.stem}.intoto.json",
+        )
+        attest_rows.append((label, env_path))
+
+    # §6.2 metrics (toy numbers on simulated sites)
+    n_sites = len(sites)
+    n_controllers = len({load_json(p).get("controller_id") for p in sites})
+    pass_controls = sum(
+        1 for _, fs in fleet_runs for f in fs
+        if f["id"] != "C4" and f["verdict"] == "PASS"
+    )
+    fail_controls = sum(
+        1 for _, fs in fleet_runs for f in fs
+        if f["id"] != "C4" and f["verdict"] == "FAIL"
+    )
+    coverage = coverage_numer / coverage_denom if coverage_denom else 0
+
+    metrics_html = f"""
+<h2>4. Fleet metrics (§6.2) — simulated</h2>
+<table>
+<tr><th>Metric</th><th>Value</th><th>Note</th></tr>
+<tr><td>Coverage</td><td>{coverage:.0%} ({coverage_numer}/{coverage_denom} checks)</td>
+    <td>Share of in-scope controllers/controls for which a verdict was produced from available inputs</td></tr>
+<tr><td>Sites / controllers</td><td>{n_sites} site configs / {n_controllers} controllers</td>
+    <td>Simulated only; adapters are identity maps for Generic/Alternate Modbus PLC</td></tr>
+<tr><td>Control PASS / FAIL</td><td>{pass_controls} PASS · {fail_controls} FAIL</td>
+    <td>Excludes advisory firmware-signing readiness</td></tr>
+<tr><td>Error rates</td><td>not measured</td>
+    <td>Requires seeded misconfigs on hardware testbed + engineer adjudication (F1–F2)</td></tr>
+<tr><td>Time to verify</td><td>&lt;1 s / site (this prototype)</td>
+    <td>Elapsed from receipt of inputs to verdicts; toy scale</td></tr>
+<tr><td>Adapter effort</td><td>identity adapter for both vendors in this demo</td>
+    <td>Adding a real vendor means an export adapter, not rewriting checks (§6.1)</td></tr>
+</table>
+<h2>5. Field validation plan (§12) — status</h2>
+<table>
+<tr><th>Stage</th><th>Exit criterion</th><th>Status</th></tr>
+<tr><td>F1 Hardware lab</td><td>≥2 controller families; seeded misconfigs; coverage &amp; error rates</td><td>Not started</td></tr>
+<tr><td>F2 Single-site shadow</td><td>Read-only on one site; engineers adjudicate every verdict</td><td>Not started</td></tr>
+<tr><td>F3 Multi-site / multi-vendor</td><td>Several sites + ≥1 vendor product line; adapter effort</td><td>Not started</td></tr>
+<tr><td>F4 Independent rerun</td><td>Outside party reruns a sample of attestations</td><td>Not started</td></tr>
+</table>
+<p style="font-size:12px">No operator or vendor partnership for these stages is in place (§12).</p>
+<h2>6. Attestation envelopes</h2>
+<table><tr><th>Site run</th><th>Envelope</th><th>SHA-256</th></tr>
+{''.join(f'<tr><td>{html.escape(l)}</td><td><code>{html.escape(p.name)}</code></td><td><code>{sha256_file(p)}</code></td></tr>' for l,p in attest_rows)}
+</table>
+"""
+    out_dir = REPORTS / "fleet"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    html_path = out_dir / "fleet_summary.html"
+    pdf_path = out_dir / "fleet_summary.pdf"
+    png_path = out_dir / "fleet_summary.png"
+    html_path.write_text(render_report(
+        fleet_runs, baseline=baseline, extra_html=metrics_html,
+        title="Fleet-Scale Verification Summary",
+    ))
+    html_to_pdf_png(html_path, pdf_path, png_path)
+    print(f"\nfleet html: {html_path}")
+    print(f"fleet pdf:  {pdf_path if pdf_path.exists() else 'MISSING'}")
+    print(f"fleet png:  {png_path if png_path.exists() else 'MISSING'}")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Cardinal Verifier (defense-only)")
+    ap.add_argument("--fleet", action="store_true",
+                    help="Verify all configs under configs/fleet/ (§6)")
+    ap.add_argument("--baseline", default=str(CONFIGS / "golden_baseline.json"))
+    args = ap.parse_args(argv)
+    baseline_path = Path(args.baseline)
+    if args.fleet:
+        return run_fleet(baseline_path)
+    return run_dual(baseline_path)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

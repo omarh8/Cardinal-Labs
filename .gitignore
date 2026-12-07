@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.env
+.env.*
+
+# Generated demo signing material (created on first run)
+keys/*.pem
+keys/*.pub
+keys/*.key
+!keys/README.md
+keys/DEMO_ONLY
+
+# Generated reports and attestations (recreated by ./run_demo.sh)
+reports/**/*.html
+reports/**/*.pdf
+reports/**/*.png
+reports/**/*.json
+reports/**/pdf_error.txt
+!reports/.gitkeep
+!reports/attestations/.gitkeep
+!reports/fleet/.gitkeep
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Local git / packaging leftovers
+*.zip

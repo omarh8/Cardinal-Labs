@@ -1,0 +1,69 @@
+{
+  "label": "Run 1: as found",
+  "network": {
+    "hmi_ip": "10.10.20.5",
+    "plc_ip": "10.10.30.10",
+    "modbus_write_allow": [
+      "10.10.0.0/16"
+    ],
+    "remote_access": {
+      "vpn_mfa": true,
+      "vendor_portal_exposed": false
+    }
+  },
+  "dpi_proxy": {
+    "enabled": true,
+    "block_write_fcs": [
+      5,
+      6,
+      15,
+      16
+    ],
+    "protected_tags": [
+      "CL_DOSING_SP",
+      "HI_LEVEL_ALARM_EN",
+      "HI_LEVEL_SP",
+      "LO_CL_ALARM_EN",
+      "LO_CL_SP",
+      "ALARM_HORN_EN"
+    ],
+    "exempt_sources": [
+      "10.10.20.5"
+    ]
+  },
+  "integrity_monitor": {
+    "enabled": true,
+    "poll_seconds": 30,
+    "alert_channel": "SCADA + email"
+  },
+  "plc_live": {
+    "logic_crc": "C4D14AB5",
+    "firmware": "3.5.19",
+    "tags": {
+      "CL_DOSING_SP": 1.5,
+      "HI_LEVEL_ALARM_EN": 1,
+      "HI_LEVEL_SP": 90.0,
+      "LO_CL_ALARM_EN": 1,
+      "LO_CL_SP": 0.5,
+      "PUMP_START_SP": 40.0,
+      "PUMP_STOP_SP": 80.0,
+      "ALARM_HORN_EN": 1
+    },
+    "logic_fingerprint": "C4D14AB5",
+    "fw_signing": "ECDSA-P256",
+    "update_path_accepts_pqc": false
+  },
+  "change_log": [
+    {
+      "ts": "2026-12-05T22:14:03",
+      "source": "10.10.20.5",
+      "tag": "PUMP_START_SP",
+      "from": 40.0,
+      "to": 40.0,
+      "moc": "MOC-0007"
+    }
+  ],
+  "site_id": "demo-water-01",
+  "controller_id": "PLC-1",
+  "vendor": "Generic Modbus PLC"
+}

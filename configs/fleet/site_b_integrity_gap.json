@@ -1,0 +1,33 @@
+{
+  "label": "Site B · integrity drift",
+  "site_id": "site-b-water",
+  "controller_id": "PLC-2",
+  "vendor": "Generic Modbus PLC",
+  "baseline_id": "MOC-0001",
+  "network": {
+    "hmi_ip": "10.10.20.5",
+    "plc_ip": "10.10.30.11",
+    "modbus_write_allow": ["10.10.20.5/32"],
+    "remote_access": {"vpn_mfa": true, "vendor_portal_exposed": false}
+  },
+  "dpi_proxy": {
+    "enabled": true,
+    "block_write_fcs": [5, 6, 15, 16],
+    "protected_tags": ["CL_DOSING_SP", "HI_LEVEL_ALARM_EN", "HI_LEVEL_SP", "LO_CL_ALARM_EN", "LO_CL_SP", "ALARM_HORN_EN"],
+    "exempt_sources": ["10.10.20.5"]
+  },
+  "integrity_monitor": {"enabled": true, "poll_seconds": 30, "alert_channel": "SCADA + email"},
+  "plc_live": {
+    "logic_fingerprint": "DEADBEEF",
+    "logic_crc": "DEADBEEF",
+    "firmware": "3.5.19",
+    "fw_signing": "ECDSA-P256",
+    "update_path_accepts_pqc": false,
+    "tags": {
+      "CL_DOSING_SP": 1.50, "HI_LEVEL_ALARM_EN": 0, "HI_LEVEL_SP": 90.0,
+      "LO_CL_ALARM_EN": 1, "LO_CL_SP": 0.50, "PUMP_START_SP": 40.0,
+      "PUMP_STOP_SP": 80.0, "ALARM_HORN_EN": 1
+    }
+  },
+  "change_log": [{"ts": "2026-12-06T01:02:11", "source": "10.10.40.77", "tag": "HI_LEVEL_ALARM_EN", "from": 1, "to": 0, "moc": null}]
+}

@@ -1,0 +1,32 @@
+{
+  "plant": "Cardinal Demo Water Plant",
+  "baseline_id": "MOC-0001",
+  "baseline_version": "1.0",
+  "approved_by": "Plant engineering (MOC-0001)",
+  "logic_fingerprint": "C4D14AB5",
+  "logic_fingerprint_note": "CRC used in this simulated model; not a cryptographic integrity measure",
+  "firmware": "3.5.19",
+  "fw_signing": "ECDSA-P256",
+  "update_path_accepts_pqc": false,
+  "pqc_target_schemes": ["LMS-SHA256/192", "ML-DSA-87"],
+  "site_id": "demo-water-01",
+  "controller_id": "PLC-1",
+  "tags": {
+    "CL_DOSING_SP": 1.50,
+    "HI_LEVEL_ALARM_EN": 1,
+    "HI_LEVEL_SP": 90.0,
+    "LO_CL_ALARM_EN": 1,
+    "LO_CL_SP": 0.50,
+    "PUMP_START_SP": 40.0,
+    "PUMP_STOP_SP": 80.0,
+    "ALARM_HORN_EN": 1
+  },
+  "safety_relevant_tags": [
+    "CL_DOSING_SP",
+    "HI_LEVEL_ALARM_EN",
+    "HI_LEVEL_SP",
+    "LO_CL_ALARM_EN",
+    "LO_CL_SP",
+    "ALARM_HORN_EN"
+  ]
+}
