@@ -12,7 +12,7 @@ Implements the checks in §5.2–5.3 of the Cardinal Labs academic paper
 Consumes exported configs and a snapshot of controller state. Sends no
 traffic to any device, writes nothing to devices, and contains no exploit
 or attack code. Outputs a pass/fail matrix, evidence lines, HTML/PDF/PNG
-reports, and an in-toto-style Ed25519-signed attestation (§7).
+reports, and an in-toto-style hybrid-signed (Ed25519 + ML-DSA-65) attestation (§7).
 
 Fleet mode (--fleet) verifies several simulated sites and emits a summary
 aligned with §6 metrics (coverage, per-site verdicts).
@@ -317,7 +317,7 @@ def render_report(runs: list[tuple[str, list[dict]]], *,
 <div class="foot">
 Cardinal Labs · Applied research lab for OT/ICS compensating-control verification.<br>
 Checks: Network write allowlist · Protocol write-blocking · Logic and setpoint integrity · Firmware-signing readiness (advisory).<br>
-Each run is also packaged as an in-toto-style Ed25519-signed attestation (§7). A third party holding the same input digests can rerun the verifier; the attestation does not claim the site is secure in any general sense (§7.3).
+Each run is also packaged as an in-toto-style attestation dual-signed with Ed25519 and ML-DSA-65 (FIPS 204), hybrid AND (§7). A third party holding the same input digests can rerun the verifier; the attestation does not claim the site is secure in any general sense (§7.3).
 </div>
 </body></html>"""
 
@@ -412,16 +412,16 @@ def run_dual(baseline_path: Path) -> int:
     )
 
     extra = f"""
-<h2>4. Attestation artifacts (§7)</h2>
-<p style="font-size:12px">Subjects are the golden baseline and the run's input state file (immutable). The report itself is an output and is not hashed into the envelope.</p>
+<h2>4. Attestation artifacts (§7) — hybrid signatures</h2>
+<p style="font-size:12px">Subjects are the golden baseline and the run's input state file (immutable). The report itself is an output and is not hashed into the envelope. Each envelope is dual-signed over the same DSSE payload with <b>Ed25519</b> and <b>ML-DSA-65</b> (NIST FIPS 204). Verification uses a hybrid AND policy: both signatures must pass.</p>
 <table>
-<tr><th>Run</th><th>Envelope</th><th>SHA-256</th></tr>
+<tr><th>Run</th><th>Envelope</th><th>SHA-256</th><th>Signature policy</th></tr>
 <tr><td>Run 1: as found</td><td><code>{html.escape(a1.name)}</code></td>
-    <td><code>{sha256_file(a1)}</code></td></tr>
+    <td><code>{sha256_file(a1)}</code></td><td>Ed25519 + ML-DSA-65 (AND)</td></tr>
 <tr><td>Run 2: after fix</td><td><code>{html.escape(a2.name)}</code></td>
-    <td><code>{sha256_file(a2)}</code></td></tr>
+    <td><code>{sha256_file(a2)}</code></td><td>Ed25519 + ML-DSA-65 (AND)</td></tr>
 </table>
-<p style="font-size:12px">Verify offline: <code>python attestation.py verify reports/attestations/&lt;envelope&gt;.json</code></p>
+<p style="font-size:12px">Library: dilithium-py (ML-DSA-65) + cryptography (Ed25519). Keys are DEMO-ONLY, generated at runtime. Verify offline: <code>python attestation.py verify reports/attestations/&lt;envelope&gt;.json</code></p>
 """
     html_path.write_text(render_report(runs, baseline=baseline, extra_html=extra))
     html_to_pdf_png(html_path, pdf_path, png_path)

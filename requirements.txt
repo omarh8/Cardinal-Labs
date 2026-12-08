@@ -1,0 +1,8 @@
+# Cardinal Verifier — pinned runtime deps
+# cryptography: Ed25519 (classical half of the hybrid signature)
+cryptography>=42,<47
+# dilithium-py: pure-Python NIST FIPS 204 ML-DSA (chosen because
+# liboqs-python/oqs did not install cleanly here — PyPI 'oqs' is a
+# different package, and liboqs-python requires cmake + a native
+# liboqs build). dilithium-py 1.5.1 exposes ML_DSA_65 directly.
+dilithium-py==1.5.1

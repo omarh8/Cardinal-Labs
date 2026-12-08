@@ -28,6 +28,7 @@ without explicit written authorization from the asset owner.
 
 ## Demo signing keys
 
-Any Ed25519 keys under `keys/` are **lab demo keys only**. They are generated
-locally on first run, must never be treated as a production trust root, and
-must not be used to attest real plants or production evidence.
+Any keys under `keys/` (Ed25519 and ML-DSA-65) are **lab demo keys only**.
+They are generated locally on first run for hybrid AND attestation signing,
+must never be treated as a production trust root, and must not be used to
+attest real plants or production evidence.

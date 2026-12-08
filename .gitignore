@@ -12,8 +12,10 @@ venv/
 keys/*.pem
 keys/*.pub
 keys/*.key
-!keys/README.md
+keys/*.sk
+keys/*.pk
 keys/DEMO_ONLY
+!keys/README.md
 
 # Generated reports and attestations (recreated by ./run_demo.sh)
 reports/**/*.html

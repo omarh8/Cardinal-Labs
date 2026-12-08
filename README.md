@@ -36,9 +36,33 @@ Checks (aligned with the Cardinal Labs research agenda):
 | C3 | Logic and setpoint integrity vs golden baseline + MOC log | PASS / FAIL |
 | C4 | Firmware-signing readiness (scheme + PQC migration flag) | ADVISORY |
 
-Each run emits evidence lines, an HTML/PDF/PNG report, and an Ed25519-signed
+Each run emits evidence lines, an HTML/PDF/PNG report, and a **hybrid-signed**
 attestation envelope whose **subjects are immutable inputs** (baseline +
 state), not the mutable report.
+
+## Post-quantum signatures
+
+Every attestation envelope is dual-signed over the **same DSSE payload**:
+
+| Algorithm | Role | Library |
+|-----------|------|---------|
+| **Ed25519** | Classical signature | `cryptography` |
+| **ML-DSA-65** (NIST FIPS 204) | Post-quantum signature | `dilithium-py==1.5.1` |
+
+**Verification policy: hybrid AND.** Both signatures must verify; tampering
+with either one causes rejection. Demo keypairs (Ed25519 + ML-DSA-65) are
+generated at runtime under `keys/` and are **DEMO-ONLY**—never commit private
+keys, never use them as a production trust root.
+
+**Why `dilithium-py`:** `liboqs-python` did not install cleanly in this
+environment (needs `cmake` and a native liboqs build). The PyPI package named
+`oqs` is a different, unrelated project. `dilithium-py` 1.5.1 is a maintained
+pure-Python FIPS 204 implementation that exposes `ML_DSA_65` directly and
+pins cleanly in `requirements.txt`.
+
+Typical sizes on this implementation: ML-DSA-65 public key ≈ 1952 bytes,
+secret key ≈ 4032 bytes, signature ≈ 3309 bytes (exact sizes are recorded in
+each envelope). Ed25519 remains 32-byte public keys / 64-byte signatures.
 
 ## Threat model (summary)
 
@@ -52,31 +76,41 @@ state), not the mutable report.
   not discover hosts, scan networks, or authenticate to PLCs.
 - **Out of scope:** exploitation, traffic injection, attack replay, fuzzing,
   credential guessing, and any interaction with live process equipment.
+- **Attestation authenticity:** envelopes are hybrid-signed (Ed25519 +
+  ML-DSA-65). A relying party that trusts the demo public keys can detect
+  tampering with either signature; this does **not** by itself prove the
+  plant is secure.
 - **Claim limit:** an attestation supports only “at this time, given these
   input digests and this baseline, these predicates held.” It does **not**
   claim the site is secure, complete, or unchanged after the run.
 
-## Quickstart
+## Requirements
 
-Requirements: Python 3.11+, [`cryptography`](https://pypi.org/project/cryptography/),
-and (for PDF/PNG) `google-chrome` / Chromium and `pdftoppm` (poppler).
+```text
+cryptography>=42,<47
+dilithium-py==1.5.1
+```
+
+See `requirements.txt`. Optional for PDF/PNG reports: `google-chrome` /
+Chromium and `pdftoppm` (poppler).
 
 ```bash
-# Optional: local venv
 python3 -m venv .venv && . .venv/bin/activate
-pip install cryptography
+pip install -r requirements.txt
+```
 
-# Full dual run + fleet summary + attestation digest checks
+## Quickstart
+
+```bash
+# Full dual run + fleet summary + hybrid attestation checks + negative tests
 ./run_demo.sh
 
 # Or step by step:
-python3 verify.py              # Run 1 (as found) + Run 2 (after fix)
-python3 verify.py --fleet      # Several simulated sites (§6-style summary)
+python3 verify.py
+python3 verify.py --fleet
 python3 attestation.py verify reports/attestations/run1_as_found.intoto.json
+python3 attestation.py bench   # local Ed25519 / ML-DSA-65 timings
 ```
-
-On first run the tool generates a **DEMO-ONLY** Ed25519 keypair under
-`keys/` (gitignored). Treat it as lab material only.
 
 Simulated addressing used throughout (unchanged toy model):
 
@@ -90,21 +124,19 @@ After `./run_demo.sh`:
 
 | Path | Contents |
 |------|----------|
-| `reports/verification_report.{html,pdf,png}` | Before/after pass–fail matrix + evidence |
+| `reports/verification_report.{html,pdf,png}` | Before/after matrix + hybrid attestation section |
 | `reports/fleet/fleet_summary.{html,pdf,png}` | Multi-site summary and lab metrics |
-| `reports/attestations/*.intoto.json` | in-toto Statement v1 in an Ed25519 envelope |
-
-Offline check (signature + subject digests vs files on disk) is part of
-`./run_demo.sh`.
+| `reports/attestations/*.intoto.json` | in-toto Statement v1, Ed25519 + ML-DSA-65 signatures |
 
 ## Repository layout
 
 ```
 verify.py           # CLI: dual run and --fleet
-attestation.py      # Statement + Ed25519 envelope; demo key generation
-run_demo.sh         # End-to-end regenerate + verify
+attestation.py      # Statement + hybrid DSSE envelope; demo key generation
+run_demo.sh         # End-to-end regenerate + hybrid verify + negative tests
+requirements.txt    # Pinned cryptography + dilithium-py
 configs/            # Golden baseline + as-found / fixed / fleet states
-keys/README.md      # Demo key policy (keypair generated at runtime)
+keys/README.md      # Demo key policy (keypairs generated at runtime)
 reports/            # Generated artifacts (gitignored)
 LICENSE             # Apache-2.0
 SECURITY.md         # Responsible disclosure
@@ -118,8 +150,8 @@ SECURITY.md         # Responsible disclosure
   code is included or required.
 - **Read-only by design.** The verifier never opens a session to a PLC; it
   only reads JSON exports you already have.
-- **Demo signing keys.** Locally generated keys are for lab envelopes only—
-  not a production trust root and not for real plant evidence.
+- **Demo signing keys.** Locally generated Ed25519 + ML-DSA-65 keys are for
+  lab envelopes only—not a production trust root and not for real plant evidence.
 - **No sales or pricing content.** This repository is a research prototype,
   not a product brochure.
 
