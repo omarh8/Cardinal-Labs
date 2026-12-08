@@ -2,12 +2,12 @@
 """Cardinal Verifier — defense-only, read-only compensating-control audit.
 
 Implements the checks in §5.2–5.3 of the Cardinal Labs academic paper
-("Measuring the Reach of a Single Flaw…", Dec 2026 draft):
+("Measuring the Reach of a Single Flaw…", Dec 2026 draft), led by C3:
 
-  • Network write allowlist
-  • Protocol write-blocking
-  • Logic and setpoint integrity
-  • Firmware-signing readiness (advisory)
+  • C3 Logic and setpoint integrity — weekly drift vs golden baseline + MOC
+  • C2 Protocol write-blocking (same weekly run)
+  • C1 Network write allowlist (supporting)
+  • C4 Firmware-signing readiness (annual advisory)
 
 Consumes exported configs and a snapshot of controller state. Sends no
 traffic to any device, writes nothing to devices, and contains no exploit
@@ -68,6 +68,7 @@ def check_network_write_allowlist(state: dict) -> dict:
     return {
         "id": "C1",
         "name": "Network write allowlist",
+        "role": "supporting",
         "verdict": "PASS" if ok else "FAIL",
         "summary": (
             "Only the approved HMI may write to the controller"
@@ -100,6 +101,7 @@ def check_protocol_write_blocking(state: dict, baseline: dict) -> dict:
     return {
         "id": "C2",
         "name": "Protocol write-blocking",
+        "role": "weekly-secondary",
         "verdict": "PASS" if ok else "FAIL",
         "summary": (
             "Safety-relevant registers are write-protected except from the approved HMI"
@@ -111,48 +113,127 @@ def check_protocol_write_blocking(state: dict, baseline: dict) -> dict:
 
 
 def check_logic_and_setpoint_integrity(state: dict, baseline: dict) -> dict:
-    """Logic and setpoint integrity: fingerprint, firmware, baselined
-    setpoints match; monitor enabled within poll bound; every change-log
-    entry references an approved MOC."""
+    """C3 — Weekly drift vs golden baseline + MOC reconciliation (headline check).
+
+    Compares live PLC logic fingerprint, firmware, and baselined setpoints to
+    the approved golden baseline, then reconciles every difference with the
+    management-of-change (MOC) log. Answers the plant manager's weekly question:
+    did anything change that nobody approved?
+    """
     m = state["integrity_monitor"]
     live = state["plc_live"]
-    drift = []
+    change_log = list(state.get("change_log", []))
+    drifts: list[dict] = []
+
     live_fp = live.get("logic_fingerprint") or live.get("logic_crc")
     base_fp = baseline.get("logic_fingerprint") or baseline.get("logic_crc")
     if live_fp != base_fp:
-        drift.append(f"logic fingerprint {live_fp} != baseline {base_fp}")
+        drifts.append({
+            "item": "logic_fingerprint",
+            "baseline": base_fp,
+            "live": live_fp,
+            "kind": "logic",
+        })
     if live.get("firmware") != baseline.get("firmware"):
-        drift.append(f"firmware {live.get('firmware')} != baseline {baseline.get('firmware')}")
+        drifts.append({
+            "item": "firmware",
+            "baseline": baseline.get("firmware"),
+            "live": live.get("firmware"),
+            "kind": "firmware",
+        })
     for k, v in baseline.get("tags", {}).items():
-        if live.get("tags", {}).get(k) != v:
-            drift.append(f"{k}: live {live.get('tags', {}).get(k)} != baseline {v}")
-    unapproved = [c for c in state.get("change_log", []) if not c.get("moc")]
+        live_v = live.get("tags", {}).get(k)
+        if live_v != v:
+            drifts.append({
+                "item": k,
+                "baseline": v,
+                "live": live_v,
+                "kind": "setpoint",
+            })
+
+    # Reconcile each drift with MOC / change_log entries for the same tag/item.
+    for d in drifts:
+        matches = [
+            c for c in change_log
+            if c.get("tag") == d["item"]
+            or (d["item"] == "logic_fingerprint" and c.get("tag") in ("logic", "logic_fingerprint", "logic_crc"))
+            or (d["item"] == "firmware" and c.get("tag") == "firmware")
+        ]
+        approved = [c for c in matches if c.get("moc")]
+        if approved:
+            d["moc_match"] = approved[-1].get("moc")
+            d["moc_status"] = "MOC-MATCHED"
+            d["change_source"] = approved[-1].get("source")
+            d["change_ts"] = approved[-1].get("ts")
+        elif matches:
+            d["moc_match"] = None
+            d["moc_status"] = "UNAPPROVED"
+            d["change_source"] = matches[-1].get("source")
+            d["change_ts"] = matches[-1].get("ts")
+        else:
+            d["moc_match"] = None
+            d["moc_status"] = "UNAPPROVED-NO-LOG"
+            d["change_source"] = None
+            d["change_ts"] = None
+
+    unapproved_log = [c for c in change_log if not c.get("moc")]
+    unapproved_drifts = [d for d in drifts if d["moc_status"] != "MOC-MATCHED"]
     poll = m.get("poll_seconds", 9999)
-    ok = (
-        bool(m.get("enabled"))
-        and poll <= POLL_BOUND_SECONDS
-        and not drift
-        and not unapproved
-    )
+    monitor_ok = bool(m.get("enabled")) and poll <= POLL_BOUND_SECONDS
+    ok = monitor_ok and not unapproved_drifts and not unapproved_log
+
     evidence = [
+        f"WEEKLY DRIFT REPORT — baseline {baseline.get('baseline_id')} v{baseline.get('baseline_version', '?')}",
         f"monitor enabled: {m.get('enabled')}, poll every {poll}s (bound ≤{POLL_BOUND_SECONDS}s), alerts to {m.get('alert_channel')}",
-        (
-            f"logic fingerprint {live_fp} matches baseline; firmware {live.get('firmware')}"
-            if not drift else "; ".join(drift)
-        ),
-        f"{len(state.get('change_log', []))} change-log entr(y/ies), {len(unapproved)} without approved MOC",
-        f"baseline {baseline.get('baseline_id')} v{baseline.get('baseline_version', '?')}",
     ]
+    if not drifts:
+        evidence.append("No drift from golden baseline (logic, firmware, setpoints).")
+    else:
+        evidence.append(f"{len(drifts)} drift(s) vs golden baseline:")
+        for d in drifts:
+            moc_bit = (
+                f"MOC {d['moc_match']}" if d["moc_status"] == "MOC-MATCHED"
+                else ("no MOC — UNAPPROVED" if d["moc_status"] == "UNAPPROVED"
+                      else "no change-log entry — UNAPPROVED")
+            )
+            evidence.append(
+                f"  • {d['item']}: baseline={d['baseline']} → live={d['live']} "
+                f"[{d['moc_status']}; {moc_bit}"
+                + (f"; source {d['change_source']}" if d.get("change_source") else "")
+                + (f"; ts {d['change_ts']}" if d.get("change_ts") else "")
+                + "]"
+            )
+    evidence.append(
+        f"{len(change_log)} change-log entr(y/ies), {len(unapproved_log)} without approved MOC"
+    )
+    if unapproved_log:
+        for c in unapproved_log:
+            evidence.append(
+                f"  • UNAPPROVED LOG {c.get('tag')}: {c.get('from')}→{c.get('to')} "
+                f"source={c.get('source')} ts={c.get('ts')}"
+            )
+
+    weekly = {
+        "headline": "Did anything change that nobody approved?",
+        "drifts": drifts,
+        "unapproved_drifts": len(unapproved_drifts),
+        "unapproved_log_entries": len(unapproved_log),
+        "moc_matched_drifts": sum(1 for d in drifts if d["moc_status"] == "MOC-MATCHED"),
+    }
     return {
         "id": "C3",
-        "name": "Logic and setpoint integrity",
+        "name": "Logic and setpoint integrity (weekly drift / MOC)",
+        "role": "headline-weekly",
         "verdict": "PASS" if ok else "FAIL",
         "summary": (
-            "Running logic and safety setpoints match the approved golden baseline"
+            "No unapproved drift: running logic and setpoints match the golden baseline "
+            "(or every difference has an approved MOC)"
             if ok else
-            "Drift from golden baseline, monitor misconfigured, or unapproved change"
+            f"Unapproved change detected: {len(unapproved_drifts)} drift(s) without MOC, "
+            f"{len(unapproved_log)} unapproved log entr(y/ies)"
         ),
         "evidence": evidence,
+        "weekly_report": weekly,
     }
 
 
@@ -191,28 +272,41 @@ def check_firmware_signing_readiness(state: dict, baseline: dict) -> dict:
         verdict = "ADVISORY"
     return {
         "id": "C4",
-        "name": "Firmware-signing readiness",
+        "name": "Firmware-signing readiness (annual advisory)",
+        "role": "annual-advisory",
         "verdict": verdict,
         "summary": summary,
         "evidence": evidence,
     }
 
 
+# Demo / report order: C3 (headline weekly) → C2 (weekly) → C1 → C4 (annual)
 CHECKS = (
-    check_network_write_allowlist,
-    check_protocol_write_blocking,
     check_logic_and_setpoint_integrity,
+    check_protocol_write_blocking,
+    check_network_write_allowlist,
     check_firmware_signing_readiness,
 )
 
 
 def run_checks(state: dict, baseline: dict) -> list[dict]:
-    out = []
-    out.append(check_network_write_allowlist(state))
-    out.append(check_protocol_write_blocking(state, baseline))
-    out.append(check_logic_and_setpoint_integrity(state, baseline))
-    out.append(check_firmware_signing_readiness(state, baseline))
-    return out
+    """Run checks with C3 first (weekly drift/MOC headline)."""
+    return [
+        check_logic_and_setpoint_integrity(state, baseline),
+        check_protocol_write_blocking(state, baseline),
+        check_network_write_allowlist(state),
+        check_firmware_signing_readiness(state, baseline),
+    ]
+
+
+def print_weekly_c3_report(label: str, findings: list[dict]) -> None:
+    """Console lead: C3 weekly drift report before other checks."""
+    c3 = next(f for f in findings if f["id"] == "C3")
+    print(f"\n=== C3 WEEKLY DRIFT / MOC REPORT — {label} ===")
+    print(f"Question: {c3.get('weekly_report', {}).get('headline', 'Did anything change that nobody approved?')}")
+    print(f"Verdict:  {c3['verdict']} — {c3['summary']}")
+    for line in c3["evidence"]:
+        print(f"  {line}")
 
 
 # ── Reporting ────────────────────────────────────────────────────────
@@ -235,7 +329,7 @@ def badge(verdict: str) -> str:
 
 def render_report(runs: list[tuple[str, list[dict]]], *,
                   baseline: dict, extra_html: str = "",
-                  title: str = "Compensating-Control Verification Report") -> str:
+                  title: str = "Weekly Drift / Compensating-Control Verification Report") -> str:
     now = datetime.now().strftime("%Y-%m-%d %H:%M ET")
     # matrix
     names = [c["name"] for c in runs[0][1]]
@@ -258,6 +352,35 @@ def render_report(runs: list[tuple[str, list[dict]]], *,
                 + "".join(f"<li><code>{html.escape(e)}</code></li>" for e in f["evidence"])
                 + "</ul></div>"
             )
+
+    weekly_blocks = []
+    for label, findings in runs:
+        c3 = next(f for f in findings if f["id"] == "C3")
+        wr = c3.get("weekly_report") or {}
+        drift_rows = ""
+        drifts = wr.get("drifts") or []
+        if not drifts:
+            drift_rows = "<tr><td colspan=5><i>No drift from golden baseline.</i></td></tr>"
+        else:
+            for d in drifts:
+                tone = "#1a7f37" if d.get("moc_status") == "MOC-MATCHED" else "#cf222e"
+                drift_rows += (
+                    f"<tr><td><code>{html.escape(str(d.get('item')))}</code></td>"
+                    f"<td>{html.escape(str(d.get('baseline')))}</td>"
+                    f"<td>{html.escape(str(d.get('live')))}</td>"
+                    f"<td style='color:{tone};font-weight:700'>{html.escape(str(d.get('moc_status')))}</td>"
+                    f"<td>{html.escape(str(d.get('moc_match') or '—'))}"
+                    + (f" · {html.escape(str(d['change_source']))}" if d.get("change_source") else "")
+                    + "</td></tr>"
+                )
+        weekly_blocks.append(
+            f"<h3>{html.escape(label)} — C3</h3>"
+            f"<p style='font-size:12px'><b>Question:</b> {html.escape(wr.get('headline',''))} "
+            f"· <b>Verdict:</b> {badge(c3['verdict'])} {html.escape(c3['summary'])}</p>"
+            f"<table><tr><th>Item</th><th>Baseline</th><th>Live</th><th>MOC status</th><th>MOC / source</th></tr>"
+            f"{drift_rows}</table>"
+        )
+    weekly_html = "\n".join(weekly_blocks)
 
     safety = "".join(
         f"<tr><td><code>{html.escape(t)}</code></td>"
@@ -297,27 +420,31 @@ def render_report(runs: list[tuple[str, list[dict]]], *,
  · defense-only, read-only</div>
 <div class="banner">Illustrative simulation on a lab model (§5.5). No real operator, device, or network was contacted. Outputs are illustrations, not field results. Field validation stages F1–F4 are planned (§12); none is in place.</div>
 
-<h2>1. Golden baseline — safety-relevant tags</h2>
+<h2>1. C3 weekly drift / MOC report (headline)</h2>
+<p style="font-size:12px">Did anything change that nobody approved? C3 compares live PLC logic and setpoints to the golden baseline and reconciles every difference with the management-of-change log. Relevant framing for operators who already track baselines under programs such as NERC CIP-010 and process-safety MOC — this prototype does <b>not</b> claim compliance certification or field deployment.</p>
+{weekly_html}
+
+<h2>2. Golden baseline — safety-relevant tags</h2>
 <table>
 <tr><th>Tag</th><th>Approved value (MOC)</th></tr>
 {safety}
 </table>
 <p style="font-size:12px;color:#57606a">Logic fingerprint {html.escape(str(baseline.get('logic_fingerprint')))} · firmware {html.escape(str(baseline.get('firmware')))} · signing {html.escape(str(baseline.get('fw_signing')))}. {html.escape(baseline.get('logic_fingerprint_note',''))}</p>
 
-<h2>2. Pass / fail matrix (§5.4)</h2>
+<h2>3. Pass / fail matrix (order: C3 → C2 → C1 → C4)</h2>
 <table>
 <tr><th>Check</th>{''.join(f'<th>{html.escape(l)}</th>' for l,_ in runs)}</tr>
 {rows}
 </table>
 
-<h2>3. Findings and evidence</h2>
+<h2>4. Findings and evidence</h2>
 {detail}
 
 {extra_html}
 
 <div class="foot">
 Cardinal Labs · Applied research lab for OT/ICS compensating-control verification.<br>
-Checks: Network write allowlist · Protocol write-blocking · Logic and setpoint integrity · Firmware-signing readiness (advisory).<br>
+Checks (demo order): C3 weekly drift/MOC · C2 protocol write-blocking · C1 network allowlist · C4 firmware-signing readiness (annual advisory).<br>
 Each run is also packaged as an in-toto-style attestation dual-signed with Ed25519 and ML-DSA-65 (FIPS 204), hybrid AND (§7). A third party holding the same input digests can rerun the verifier; the attestation does not claim the site is secure in any general sense (§7.3).
 </div>
 </body></html>"""
@@ -387,8 +514,11 @@ def run_dual(baseline_path: Path) -> int:
         (after.get("label", "Run 2: after fix"), f_after),
     ]
     for label, findings in runs:
-        print(label)
+        print_weekly_c3_report(label, findings)
+        print(f"\n--- Supporting checks — {label} ---")
         for f in findings:
+            if f["id"] == "C3":
+                continue
             print(f"  {f['verdict']:9} {f['id']} {f['name']}: {f['summary']}")
 
     REPORTS.mkdir(parents=True, exist_ok=True)
@@ -413,7 +543,7 @@ def run_dual(baseline_path: Path) -> int:
     )
 
     extra = f"""
-<h2>4. Attestation artifacts (§7) — hybrid signatures</h2>
+<h2>5. Attestation artifacts (§7) — hybrid signatures</h2>
 <p style="font-size:12px">Subjects are the golden baseline and the run's input state file (immutable). The report itself is an output and is not hashed into the envelope. Each envelope is dual-signed over the same DSSE payload with <b>Ed25519</b> and <b>ML-DSA-65</b> (NIST FIPS 204). Verification uses a hybrid AND policy: both signatures must pass.</p>
 <table>
 <tr><th>Run</th><th>Envelope</th><th>SHA-256</th><th>Signature policy</th></tr>
@@ -453,13 +583,16 @@ def run_fleet(baseline_path: Path) -> int:
         findings = run_checks(state, baseline)
         label = state.get("label") or path.stem
         fleet_runs.append((label, findings))
-        print(f"\n{label}  [{state.get('site_id')}/{state.get('controller_id')}] vendor={state.get('vendor')}")
+        print_weekly_c3_report(label, findings)
+        print(f"Supporting — [{state.get('site_id')}/{state.get('controller_id')}] vendor={state.get('vendor')}")
         for f in findings:
-            print(f"  {f['verdict']:9} {f['id']} {f['name']}")
             coverage_denom += 1
             # Definitive coverage only: PASS/FAIL. ADVISORY/UNKNOWN are not covered.
             if f["verdict"] in ("PASS", "FAIL"):
                 coverage_numer += 1
+            if f["id"] == "C3":
+                continue
+            print(f"  {f['verdict']:9} {f['id']} {f['name']}")
         env_path = write_attestation_for_run(
             run_label=label, state_path=path, baseline_path=baseline_path,
             findings=findings, baseline=baseline, state=state,
@@ -481,7 +614,7 @@ def run_fleet(baseline_path: Path) -> int:
     coverage = coverage_numer / coverage_denom if coverage_denom else 0
 
     print(f"\n[fleet] definitive coverage: {coverage:.1%} "
-          f"({coverage_numer}/{coverage_denom} PASS|FAIL; "
+          f"({coverage_numer} definitive / {coverage_denom} checks; "
           f"ADVISORY/UNKNOWN excluded from numerator)")
     metrics_html = f"""
 <h2>4. Fleet metrics (§6.2) — simulated</h2>
