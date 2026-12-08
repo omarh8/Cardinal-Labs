@@ -9,12 +9,20 @@ venv/
 .env.*
 
 # Generated demo signing material (created on first run)
+keys/**/*.pem
+keys/**/*.pub
+keys/**/*.key
+keys/**/*.sk
+keys/**/*.pk
+keys/DEMO_ONLY
+keys/ed25519/
+keys/mldsa65/
+# legacy flat paths (pre-0.4.0)
 keys/*.pem
 keys/*.pub
 keys/*.key
 keys/*.sk
 keys/*.pk
-keys/DEMO_ONLY
 !keys/README.md
 
 # Generated reports and attestations (recreated by ./run_demo.sh)

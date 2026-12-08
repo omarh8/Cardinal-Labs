@@ -42,27 +42,33 @@ state), not the mutable report.
 
 ## Post-quantum signatures
 
-Every attestation envelope is dual-signed over the **same DSSE payload**:
+Every attestation envelope is dual-signed over **DSSE PAE** of the
+**RFC 8785 JCS**-canonical statement body (so `payloadType` is authenticated):
 
 | Algorithm | Role | Library |
 |-----------|------|---------|
 | **Ed25519** | Classical signature | `cryptography` |
 | **ML-DSA-65** (NIST FIPS 204) | Post-quantum signature | `dilithium-py==1.5.1` |
 
-**Verification policy: hybrid AND.** Both signatures must verify; tampering
-with either one causes rejection. Demo keypairs (Ed25519 + ML-DSA-65) are
-generated at runtime under `keys/` and are **DEMO-ONLY**—never commit private
-keys, never use them as a production trust root.
+**Verification policy: verifier-pinned hybrid AND.** The verifier always
+requires Ed25519 **and** ML-DSA-65, regardless of any unsigned
+`signaturePolicy` field on the envelope. The algorithm list is also mirrored
+inside the **signed** predicate. Missing, extra, or mismatched signatures
+reject. Canonicalization uses `rfc8785==0.1.4`. predicateType is
+`https://github.com/omarh8/Cardinal-Labs/attestation/v1`.
 
-**Why `dilithium-py`:** `liboqs-python` did not install cleanly in this
-environment (needs `cmake` and a native liboqs build). The PyPI package named
-`oqs` is a different, unrelated project. `dilithium-py` 1.5.1 is a maintained
-pure-Python FIPS 204 implementation that exposes `ML_DSA_65` directly and
-pins cleanly in `requirements.txt`.
+**Freshness:** each predicate carries `nonce`, `issuedAt`, and `expires`.
+`attestation.py verify` accepts optional `--nonce` and `--max-age` and rejects
+expired or wrong-nonce records.
 
-Typical sizes on this implementation: ML-DSA-65 public key ≈ 1952 bytes,
-secret key ≈ 4032 bytes, signature ≈ 3309 bytes (exact sizes are recorded in
-each envelope). Ed25519 remains 32-byte public keys / 64-byte signatures.
+**Why `dilithium-py`:** `liboqs-python` did not install cleanly here (needs
+`cmake` + native liboqs). PyPI `oqs` is unrelated. `dilithium-py` 1.5.1 exposes
+`ML_DSA_65` directly.
+
+Demo keypairs live under `keys/ed25519/` and `keys/mldsa65/` (private files
+mode 0600), are runtime-generated, **DEMO-ONLY**, and never committed.
+Typical sizes: ML-DSA-65 pk ≈ 1952 B, sk ≈ 4032 B, sig ≈ 3309 B; Ed25519
+sig 64 B.
 
 ## Threat model (summary)
 
@@ -77,9 +83,10 @@ each envelope). Ed25519 remains 32-byte public keys / 64-byte signatures.
 - **Out of scope:** exploitation, traffic injection, attack replay, fuzzing,
   credential guessing, and any interaction with live process equipment.
 - **Attestation authenticity:** envelopes are hybrid-signed (Ed25519 +
-  ML-DSA-65). A relying party that trusts the demo public keys can detect
-  tampering with either signature; this does **not** by itself prove the
-  plant is secure.
+  ML-DSA-65) over DSSE PAE of a JCS body, with a verifier-pinned AND policy,
+  signed algorithm list, nonce, and validity window. A relying party that
+  trusts the demo public keys can detect tampering or downgrade attempts;
+  this does **not** by itself prove the plant is secure.
 - **Claim limit:** an attestation supports only “at this time, given these
   input digests and this baseline, these predicates held.” It does **not**
   claim the site is secure, complete, or unchanged after the run.
@@ -89,6 +96,7 @@ each envelope). Ed25519 remains 32-byte public keys / 64-byte signatures.
 ```text
 cryptography>=42,<47
 dilithium-py==1.5.1
+rfc8785==0.1.4
 ```
 
 See `requirements.txt`. Optional for PDF/PNG reports: `google-chrome` /
@@ -150,8 +158,9 @@ SECURITY.md         # Responsible disclosure
   code is included or required.
 - **Read-only by design.** The verifier never opens a session to a PLC; it
   only reads JSON exports you already have.
-- **Demo signing keys.** Locally generated Ed25519 + ML-DSA-65 keys are for
-  lab envelopes only—not a production trust root and not for real plant evidence.
+- **Demo signing keys.** Locally generated Ed25519 + ML-DSA-65 keys under
+  `keys/ed25519/` and `keys/mldsa65/` are for lab envelopes only—not a
+  production trust root and not for real plant evidence.
 - **No sales or pricing content.** This repository is a research prototype,
   not a product brochure.
 

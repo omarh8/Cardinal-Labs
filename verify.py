@@ -23,7 +23,8 @@ from datetime import datetime
 from pathlib import Path
 
 from attestation import (
-    VERIFIER_VERSION, make_run_attestation, verify_envelope, sha256_file,
+    VERIFIER_VERSION, REQUIRED_ALGS, make_run_attestation, verify_envelope,
+    sha256_file, AttestationError,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -365,7 +366,7 @@ def write_attestation_for_run(
     )
     out = ATTEST / out_name
     out.write_text(json.dumps(env, indent=2) + "\n")
-    # self-check
+    # self-check (pinned hybrid AND + PAE + freshness)
     verify_envelope(env)
     return out
 
@@ -421,7 +422,7 @@ def run_dual(baseline_path: Path) -> int:
 <tr><td>Run 2: after fix</td><td><code>{html.escape(a2.name)}</code></td>
     <td><code>{sha256_file(a2)}</code></td><td>Ed25519 + ML-DSA-65 (AND)</td></tr>
 </table>
-<p style="font-size:12px">Library: dilithium-py (ML-DSA-65) + cryptography (Ed25519). Keys are DEMO-ONLY, generated at runtime. Verify offline: <code>python attestation.py verify reports/attestations/&lt;envelope&gt;.json</code></p>
+<p style="font-size:12px">Library: dilithium-py (ML-DSA-65) + cryptography (Ed25519); canonicalization RFC 8785 JCS; signatures over DSSE PAE. Verifier-pinned hybrid AND (Ed25519 + ML-DSA-65). Keys are DEMO-ONLY under keys/ed25519/ and keys/mldsa65/, generated at runtime. Verify offline: <code>python attestation.py verify reports/attestations/&lt;envelope&gt;.json</code></p>
 """
     html_path.write_text(render_report(runs, baseline=baseline, extra_html=extra))
     html_to_pdf_png(html_path, pdf_path, png_path)
@@ -456,7 +457,8 @@ def run_fleet(baseline_path: Path) -> int:
         for f in findings:
             print(f"  {f['verdict']:9} {f['id']} {f['name']}")
             coverage_denom += 1
-            if f["verdict"] in ("PASS", "FAIL", "ADVISORY"):
+            # Definitive coverage only: PASS/FAIL. ADVISORY/UNKNOWN are not covered.
+            if f["verdict"] in ("PASS", "FAIL"):
                 coverage_numer += 1
         env_path = write_attestation_for_run(
             run_label=label, state_path=path, baseline_path=baseline_path,
@@ -478,12 +480,15 @@ def run_fleet(baseline_path: Path) -> int:
     )
     coverage = coverage_numer / coverage_denom if coverage_denom else 0
 
+    print(f"\n[fleet] definitive coverage: {coverage:.1%} "
+          f"({coverage_numer}/{coverage_denom} PASS|FAIL; "
+          f"ADVISORY/UNKNOWN excluded from numerator)")
     metrics_html = f"""
 <h2>4. Fleet metrics (§6.2) — simulated</h2>
 <table>
 <tr><th>Metric</th><th>Value</th><th>Note</th></tr>
 <tr><td>Coverage</td><td>{coverage:.0%} ({coverage_numer}/{coverage_denom} checks)</td>
-    <td>Share of in-scope controllers/controls for which a verdict was produced from available inputs</td></tr>
+    <td>Share of checks with a definitive PASS/FAIL verdict; ADVISORY/UNKNOWN are not covered</td></tr>
 <tr><td>Sites / controllers</td><td>{n_sites} site configs / {n_controllers} controllers</td>
     <td>Simulated only; adapters are identity maps for Generic/Alternate Modbus PLC</td></tr>
 <tr><td>Control PASS / FAIL</td><td>{pass_controls} PASS · {fail_controls} FAIL</td>

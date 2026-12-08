@@ -6,3 +6,5 @@ cryptography>=42,<47
 # different package, and liboqs-python requires cmake + a native
 # liboqs build). dilithium-py 1.5.1 exposes ML_DSA_65 directly.
 dilithium-py==1.5.1
+# rfc8785: RFC 8785 JSON Canonicalization Scheme (JCS) for signed bodies
+rfc8785==0.1.4

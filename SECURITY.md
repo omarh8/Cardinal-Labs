@@ -28,7 +28,8 @@ without explicit written authorization from the asset owner.
 
 ## Demo signing keys
 
-Any keys under `keys/` (Ed25519 and ML-DSA-65) are **lab demo keys only**.
-They are generated locally on first run for hybrid AND attestation signing,
-must never be treated as a production trust root, and must not be used to
-attest real plants or production evidence.
+Any keys under `keys/ed25519/` and `keys/mldsa65/` are **lab demo keys only**
+(Ed25519 and ML-DSA-65). Private material is created with mode 0600 on first
+run for verifier-pinned hybrid AND attestation signing, must never be treated
+as a production trust root, and must not be used to attest real plants or
+production evidence. Do not commit these files.
