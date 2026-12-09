@@ -39,3 +39,11 @@ window. See the README post-quantum section.
 ```bash
 ./run_demo.sh
 ```
+
+
+## Sample artifacts
+
+- [sample-weekly-drift-report.pdf](sample-weekly-drift-report.pdf) — weekly C3 drift / MOC report a plant manager would receive for **simulated Site B** (unapproved drifts). Marked *Simulated lab data, not a customer site.* Regenerate: `python3 scripts/generate_sample_weekly_report.py`.
+- [demo-walkthrough.gif](demo-walkthrough.gif) (~40s; also [demo-walkthrough.mp4](demo-walkthrough.mp4)) — recorded terminal run: C3 → C2 → C1 → C4 → hybrid Ed25519 + ML-DSA-65 verification. Reproduce: `./scripts/demo_walkthrough_clip.sh` or `vhs docs/demo-walkthrough.tape`.
+
+![Demo walkthrough](demo-walkthrough.gif)

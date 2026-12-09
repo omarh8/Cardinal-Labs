@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"/>
+<title>Weekly Drift / MOC Report — site-b-water</title>
+<style>
+  @page { size: Letter; margin: 0.55in; }
+  body { font-family: 'DejaVu Sans', Helvetica, Arial, sans-serif; color:#1b1f24;
+         font-size:12.5px; line-height:1.45; margin:0; padding:28px; }
+  h1 { font-size:18px; margin:0 0 4px; color:#0b3d5c; }
+  h2 { font-size:13px; margin:14px 0 6px; color:#0b3d5c;
+        border-bottom:2px solid #0b3d5c; padding-bottom:3px; }
+  .sub { color:#57606a; font-size:11.5px; margin-bottom:10px; }
+  .tag { display:inline-block; background:#0b3d5c; color:#fff; padding:2px 8px;
+          border-radius:3px; font-size:10px; letter-spacing:0.04em; }
+  .banner { background:#fff8c5; border:1px solid #d4a72c; padding:8px 10px;
+             border-radius:4px; font-size:11.5px; margin:8px 0 12px; font-weight:600; }
+  .metrics td { padding:6px 10px; }
+  table { border-collapse:collapse; width:100%; margin:6px 0 10px; }
+  th, td { border:1px solid #d0d7de; padding:6px 8px; text-align:left; vertical-align:top; }
+  th { background:#f6f8fa; font-size:11.5px; }
+  code { font-size:11px; }
+  .foot { margin-top:12px; font-size:10.5px; color:#57606a;
+           border-top:1px solid #d0d7de; padding-top:8px; }
+</style></head><body>
+<div class="tag">CARDINAL LABS · WEEKLY DRIFT / MOC · 0.5.0-defense</div>
+<h1>Weekly PLC drift report</h1>
+<div class="sub">
+  Site <b>site-b-water</b>
+  · Controller <b>PLC-2</b>
+  · Week <b>2026-W50</b>
+  · Run time <b>2026-12-09 02:13 UTC</b>
+  · Baseline <b>MOC-0001 v1.0</b>
+</div>
+<div class="banner">Simulated lab data, not a customer site. Defense-only, read-only audit of exported configs. No real operator, device, or network was contacted.</div>
+
+<h2>1. Summary — C3 headline</h2>
+<p style="margin:4px 0 8px"><b>Question:</b> Did anything change that nobody approved?
+ &nbsp; <span style="background:#cf222e;color:#fff;padding:2px 10px;border-radius:4px;font-weight:700;font-size:12px">FAIL</span></p>
+<table class="metrics">
+<tr><th>Drifts vs baseline</th><th>MOC-matched</th><th>Unapproved drifts</th><th>Unapproved log entries</th></tr>
+<tr>
+  <td style="text-align:center;font-size:18px;font-weight:700">2</td>
+  <td style="text-align:center;font-size:18px;font-weight:700;color:#1a7f37">0</td>
+  <td style="text-align:center;font-size:18px;font-weight:700;color:#cf222e">2</td>
+  <td style="text-align:center;font-size:18px;font-weight:700;color:#cf222e">1</td>
+</tr>
+</table>
+<p style="font-size:12px">Unapproved change detected: 2 drift(s) without MOC, 1 unapproved log entr(y/ies)</p>
+
+<h2>2. Drift detail</h2>
+<table>
+<tr><th>Item</th><th>Baseline</th><th>Live</th><th>Matching MOC</th><th>Status</th></tr>
+<tr><td><code>logic_fingerprint</code></td><td>C4D14AB5</td><td>DEADBEEF</td><td>— none —</td><td style='font-weight:700;color:#cf222e'>UNAPPROVED-NO-LOG</td></tr><tr><td><code>HI_LEVEL_ALARM_EN</code></td><td>1</td><td>0</td><td>— none —</td><td style='font-weight:700;color:#cf222e'>UNAPPROVED</td></tr>
+</table>
+
+<h2>3. C2 — Safety-tag write-blocking (same weekly run)</h2>
+<p><span style="background:#1a7f37;color:#fff;padding:2px 10px;border-radius:4px;font-weight:700;font-size:12px">PASS</span> <b>Protocol write-blocking</b> — Safety-relevant registers are write-protected except from the approved HMI</p>
+<ul style="margin:4px 0 8px"><li><code>proxy enabled: True</code></li><li><code>write function codes blocked: [5, 6, 15, 16]</code></li><li><code>safety tags protected: 6/6</code></li><li><code>exempt sources: [&#x27;10.10.20.5&#x27;]</code></li><li><code>required exempt set: [&#x27;10.10.20.5&#x27;] only</code></li></ul>
+
+<h2>4. Attestation summary</h2>
+<table>
+<tr><th>Field</th><th>Value</th></tr>
+<tr><td>Policy</td><td>Hybrid AND — Ed25519 + ML-DSA-65 (verifier-pinned)</td></tr>
+<tr><td>Ed25519</td><td>verified=True · keyid=cardinal-verifier-ed25519:566b3a8844448e21</td></tr>
+<tr><td>ML-DSA-65</td><td>verified=True · sig_bytes=3309 · keyid=cardinal-verifier-mldsa65:e518236184aeef57</td></tr>
+<tr><td>Envelope SHA-256</td><td><code>65fea03f4514aa877125dc811ff8198ada6dc6577a9a39703bc5f3014218a028</code></td></tr>
+<tr><td>Input digests</td><td>baseline <code>c800524409c14b2b…</code> · site <code>2f027645ee7db306…</code></td></tr>
+<tr><td>Freshness</td><td>issuedAt=2026-12-09T02:13:12.131354Z · expires=2026-12-10T02:13:12.131354Z</td></tr>
+</table>
+
+<div class="foot">
+Cardinal Labs lab prototype · Generated from <code>configs/fleet/site_b_integrity_gap.json</code>
+against <code>configs/golden_baseline.json</code> by <code>scripts/generate_sample_weekly_report.py</code>.<br>
+No customers, deployments, or compliance certification are claimed. NERC CIP-010 / process-safety MOC
+are mentioned only as the family of question operators already ask.
+</div>
+</body></html>

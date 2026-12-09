@@ -1,6 +1,6 @@
 # Cardinal Verifier (defense-only lab prototype)
 
-**Cardinal Labs** — Apache License 2.0 · `v0.5.0-defense`
+**Cardinal Labs** — Apache License 2.0 · `v0.5.1-defense`
 
 **Headline check — C3 weekly drift / MOC:** did anything change on the PLC
 that nobody approved?
@@ -18,6 +18,14 @@ monitoring and **process-safety MOC**. This repository does **not** claim
 customers, field deployments, or compliance certification.
 
 > Illustrative lab model. No real operator, device, or network is contacted.
+
+![Demo walkthrough (~40s)](docs/demo-walkthrough.gif)
+
+[Sample weekly C3 drift report (PDF)](docs/sample-weekly-drift-report.pdf) —
+Site B integrity-gap run, simulated lab data. Regenerate with
+`python3 scripts/generate_sample_weekly_report.py`. Walkthrough clip:
+`./scripts/demo_walkthrough_clip.sh` (recorded via `docs/demo-walkthrough.tape`).
+
 
 ## What runs (demo order)
 
@@ -104,6 +112,8 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 ## Docs
 
 - [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) — short operator-facing walkthrough (C3 first)
+- [docs/sample-weekly-drift-report.pdf](docs/sample-weekly-drift-report.pdf) — sample weekly C3 report (Site B)
+- [docs/demo-walkthrough.gif](docs/demo-walkthrough.gif) — terminal walkthrough (~40s; [mp4](docs/demo-walkthrough.mp4))
 - [CHANGELOG.md](CHANGELOG.md)
 - [SECURITY.md](SECURITY.md) — report issues to **omar@cardinallab.io**
 
