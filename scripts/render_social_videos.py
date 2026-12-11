@@ -68,13 +68,32 @@ CAPTIONS = [
 
 FORMATS = {
     # cols: wrap width passed to the demo; pace: pause multiplier
+    # The video opens on the terminal already typing (no still title card);
+    # the hook question is the first burned-in caption.
     "landscape": dict(W=1920, H=1080, cols=74, pace=1.6, font=36, line=46,
                       term=(60, 110, 1860, 880), cap_box=(60, 900, 1860, 1050), cap_size=42,
-                      title_size=112, sub_size=52),
-    "vertical": dict(W=1080, H=1920, cols=40, pace=1.15, font=38, line=50,
-                     term=(40, 300, 1040, 1420), cap_box=(60, 1470, 1020, 1760), cap_size=54,
-                     title_size=78, sub_size=40),
+                      title_size=112, sub_size=52, mono=None),
+    # Vertical: terminal fills the frame; 32-column demo + 56px mono gives
+    # ~1.5x larger text than v0.6.0 (38px). Captions sit over the repeated
+    # "CARDINAL VERIFIER" header lines at the top of each beat.
+    "vertical": dict(W=1080, H=1920, cols=32, pace=1.15, font=56, line=60,
+                     term=(8, 8, 1072, 1856), cap_box=(24, 24, 1056, 250), cap_size=58,
+                     title_size=78, sub_size=40, term_top=262, term_pad=22,
+                     mono=("/usr/share/fonts/truetype/sand-box/google/Inconsolata/Inconsolata-VariableFont_wdth,wght.ttf",
+                           [600, 100])),
 }
+
+
+def mono_fonts(fmt: dict):
+    spec = fmt.get("mono")
+    if not spec or not Path(spec[0]).exists():
+        return ImageFont.truetype(MONO, fmt["font"]), ImageFont.truetype(MONO_B, fmt["font"])
+    out = []
+    for weight in (spec[1][0], 800):
+        f = ImageFont.truetype(spec[0], fmt["font"])
+        f.set_variation_by_axes([weight, spec[1][1]])
+        out.append(f)
+    return tuple(out)
 
 
 def sans(size: int, weight: int = 700) -> ImageFont.FreeTypeFont:
@@ -176,12 +195,12 @@ def draw_term(img: Image.Image, lines, fmt: dict, fonts, cursor: bool) -> None:
     reg, bold = fonts
     cw = reg.getlength("M")
     lh = fmt["line"]
-    top = y0 + 62
+    top = y0 + fmt.get("term_top", 62)
     max_rows = int((y1 - top - 16) // lh)
     rows = lines[-max_rows:]
     y = top
     for row in rows:
-        x = x0 + 30
+        x = x0 + fmt.get("term_pad", 30)
         for text, style in row:
             is_bold = "1" in style
             fg, bg = FG, None
@@ -200,7 +219,7 @@ def draw_term(img: Image.Image, lines, fmt: dict, fonts, cursor: bool) -> None:
         y += lh
     if cursor:
         last = rows[-1] if rows else []
-        cx = x0 + 30 + cw * sum(len(t) for t, _ in last)
+        cx = x0 + fmt.get("term_pad", 30) + cw * sum(len(t) for t, _ in last)
         cy = top + lh * (len(rows) - 1)
         d.rectangle((cx, cy, cx + cw * 0.9, cy + lh - 12), fill=(245, 224, 220))
 
@@ -240,16 +259,12 @@ def draw_chrome(img: Image.Image, fmt: dict, name: str) -> None:
     d = ImageDraw.Draw(img)
     W = fmt["W"]
     if name == "vertical":
-        f1, f2 = sans(64, 800), sans(34, 500)
-        t1 = "CARDINAL LABS"
-        d.text(((W - f1.getlength(t1)) / 2, 110), t1, font=f1, fill=ACCENT)
-        t2 = "Open-source OT/ICS verifier · demo"
-        d.text(((W - f2.getlength(t2)) / 2, 200), t2, font=f2, fill=DIM)
-        tag = "SIMULATED LAB DATA"
+        # Terminal fills the frame; only a small "simulated" tag at the very bottom.
+        tag = "SIMULATED LAB DATA · CARDINAL LABS"
         f3 = sans(28, 700)
         tw = f3.getlength(tag)
-        d.rounded_rectangle(((W - tw) / 2 - 16, 1810, (W + tw) / 2 + 16, 1856), radius=8, fill=(154, 103, 0))
-        d.text(((W - tw) / 2, 1815), tag, font=f3, fill=(255, 255, 255))
+        d.rounded_rectangle(((W - tw) / 2 - 16, 1866, (W + tw) / 2 + 16, 1910), radius=8, fill=(154, 103, 0))
+        d.text(((W - tw) / 2, 1870), tag, font=f3, fill=(255, 255, 255))
     else:
         f1, f2 = sans(40, 800), sans(28, 500)
         d.text((60, 40), "CARDINAL LABS", font=f1, fill=ACCENT)
@@ -294,23 +309,14 @@ def render(name: str, out_dir: Path) -> dict:
     chunks, timeline, result = capture(fmt["cols"], fmt["pace"])
     marks = {e["event"]: e["t"] for e in timeline}
     demo_end = marks["end"]
-    reg = ImageFont.truetype(MONO, fmt["font"])
-    bold = ImageFont.truetype(MONO_B, fmt["font"])
+    reg, bold = mono_fonts(fmt)
     cap_font = sans(fmt["cap_size"], 700)
 
-    TITLE, TYPE, HOLD, END = 2.4, 1.2, 1.0, 3.6
-    t_demo0 = TITLE + TYPE
+    TYPE, HOLD, END = 1.2, 1.0, 3.6
+    t_demo0 = TYPE  # typing starts at 0:00
     total = t_demo0 + demo_end + HOLD + END
     n_frames = int(round(total * FPS))
 
-    title = card(fmt, [
-        ("CARDINAL LABS", fmt["title_size"], 800, ACCENT),
-        ("", 30, 400, FG),
-        ("Did anything change on the PLC", fmt["sub_size"] + 8, 700, FG),
-        ("that nobody approved?", fmt["sub_size"] + 8, 700, FG),
-        ("", 30, 400, FG),
-        ("Open-source, defense-only verifier · simulated lab data", fmt["sub_size"] - 8, 500, DIM),
-    ])
     end = card(fmt, [
         ("Catch unapproved changes.", fmt["sub_size"] + 14, 800, FG),
         ("Prove the record wasn't rewritten.", fmt["sub_size"] + 14, 800, FG),
@@ -357,14 +363,11 @@ def render(name: str, out_dir: Path) -> dict:
 
     for i in range(n_frames):
         t = i / FPS
-        if t < TITLE:
-            emit(("title",), lambda: title)
-            continue
         if t >= t_demo0 + demo_end + HOLD:
             emit(("end",), lambda: end)
             continue
         if t < t_demo0:
-            k = min(len(prompt), 2 + int((t - TITLE) / 0.09))
+            k = min(len(prompt), 1 + int(t / 0.11))
             lines = [[(prompt[:k], ())]]
             cap = caption_at(0.0)
             key = ("type", k, cap)
@@ -401,8 +404,8 @@ def render(name: str, out_dir: Path) -> dict:
     ], check=True)
 
     # Caption file (same text as the burned-in captions, for platform CC upload)
-    entries = [(0.0, TITLE, "Cardinal Labs: did anything change on the PLC that nobody approved?")]
-    shifted = [(t + t_demo0 if t > 0 else TITLE, c) for t, c in cap_times]
+    shifted = [(t + t_demo0 if t > 0 else 0.0, c) for t, c in cap_times]
+    entries = []
     for j, (t, c) in enumerate(shifted):
         stop = shifted[j + 1][0] if j + 1 < len(shifted) else t_demo0 + demo_end + HOLD
         entries.append((t, stop, c))

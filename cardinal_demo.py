@@ -5,9 +5,10 @@ One command tells the whole story on SIMULATED lab data:
 
   1. Baseline     — a simulated PLC snapshot matches the approved golden
                     baseline (MOC-0001); C3 passes.
-  2. Change       — a simulated week later, the snapshot shows an approved
-                    change (with an MOC) and an unauthorized setpoint +
-                    logic change (no MOC). Nothing is written to any device:
+  2. Change       — a simulated week later, the snapshot shows three changes:
+                    an approved change (with an MOC) plus an unauthorized
+                    setpoint change and an unauthorized logic change (no MOC).
+                    Nothing is written to any device:
                     the "change" is a second JSON snapshot.
   3. Detect       — C3 finds every drift and reconciles each one against
                     the MOC log; unapproved drift fails the weekly check.
@@ -88,7 +89,7 @@ def baseline_snapshot(baseline: dict) -> dict:
 
 
 def changed_snapshot(week0: dict) -> dict:
-    """Week 1: one approved change (with MOC) + one unauthorized change."""
+    """Week 1: one approved change (with MOC) + two unauthorized changes (setpoint + logic)."""
     state = copy.deepcopy(week0)
     state["label"] = "Demo site · week 1 (simulated)"
     tags = state["plc_live"]["tags"]
@@ -356,7 +357,7 @@ def run_demo(out: TextIO = sys.stdout, *, color: bool = True, pace: float = 1.0,
 
     # 2. Change
     n.mark("change")
-    n.step(2, total, "A week later — two changes on the controller (simulated)")
+    n.step(2, total, "A week later — three changes on the controller (simulated): one approved, two not")
     week1 = changed_snapshot(week0)
     week1_path = DEMO_DIR / "week1_snapshot.json"
     week1_path.write_text(json.dumps(week1, indent=2))

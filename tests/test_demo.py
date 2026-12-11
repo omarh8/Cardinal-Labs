@@ -146,5 +146,47 @@ class WrapTests(unittest.TestCase):
         self.assertEqual(demo.wrap_ansi("abc def", None), ["abc def"])
 
 
+
+class Step2CountTests(unittest.TestCase):
+    """The Step 2/5 header count must match the changes it lists."""
+
+    WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+
+    @staticmethod
+    def listed_changes(week0: dict, week1: dict) -> list[str]:
+        a, b = week0["plc_live"], week1["plc_live"]
+        items = [t for t in a["tags"] if a["tags"][t] != b["tags"].get(t)]
+        if a["logic_fingerprint"] != b["logic_fingerprint"]:
+            items.append("logic_fingerprint")
+        return items
+
+    def test_step2_header_count_matches_listed_changes(self):
+        baseline = load_json(CONFIGS / "golden_baseline.json")
+        week0 = demo.baseline_snapshot(baseline)
+        week1 = demo.changed_snapshot(week0)
+        listed = self.listed_changes(week0, week1)
+        self.assertEqual(len(listed), 3)
+        buf = io.StringIO()
+        demo.run_demo(buf, color=False, pace=0.0)
+        text = buf.getvalue()
+        header = next(l for l in text.splitlines() if "STEP 2/5" in l)
+        m = re.search(r"\b(one|two|three|four|five|six|\d+) changes? on the controller", header)
+        self.assertIsNotNone(m, header)
+        stated = int(m.group(1)) if m.group(1).isdigit() else self.WORDS[m.group(1)]
+        self.assertEqual(stated, len(listed), header)
+        self.assertNotIn("two changes", header)
+        # approval split in the header matches the change log
+        approved = sum(1 for c in week1["change_log"] if c.get("moc"))
+        unapproved = len(week1["change_log"]) - approved
+        split = re.search(r"(one|two|three) approved, (one|two|three) not", header)
+        if split:
+            self.assertEqual(self.WORDS[split.group(1)], approved)
+            self.assertEqual(self.WORDS[split.group(2)], unapproved)
+        # every listed change appears between STEP 2 and STEP 3
+        block = text.split("STEP 2/5", 1)[1].split("STEP 3/5", 1)[0]
+        printed = [l for l in block.splitlines() if l.strip().startswith("·")]
+        self.assertEqual(len(printed), len(listed), block)
+
+
 if __name__ == "__main__":
     unittest.main()

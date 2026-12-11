@@ -1,6 +1,6 @@
 # Cardinal Verifier (defense-only lab prototype)
 
-**Cardinal Labs** — Apache License 2.0 · `v0.6.0-defense`
+**Cardinal Labs** — Apache License 2.0 · `v0.6.1-defense`
 
 **Headline check — C3 weekly drift / MOC:** did anything change on the PLC
 that nobody approved?

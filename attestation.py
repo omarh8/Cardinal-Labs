@@ -37,7 +37,7 @@ from dilithium_py.ml_dsa import ML_DSA_65
 
 ROOT = Path(__file__).resolve().parent
 KEYS = ROOT / "keys"
-VERIFIER_VERSION = "0.6.0-defense"
+VERIFIER_VERSION = "0.6.1-defense"
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 PREDICATE_TYPE = "https://github.com/omarh8/Cardinal-Labs/attestation/v1"
 PAYLOAD_TYPE = "application/vnd.in-toto+json"

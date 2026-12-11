@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.6.1-defense — 2026-12-10
+
+### Fixed
+- `./demo` Step 2/5 header said "two changes on the controller" but lists
+  three (PUMP_STOP_SP approved via MOC-0042; HI_LEVEL_SP and the PLC logic
+  fingerprint unapproved). Now: "three changes on the controller
+  (simulated): one approved, two not". Docstrings corrected to match.
+  HTML report, README and walkthrough already described three changes.
+
+### Added
+- Test that the Step 2/5 header count equals the changes actually listed
+  (and the approved/unapproved split matches the change log).
+
+### Changed
+- Social videos (`scripts/render_social_videos.py`): no static title card;
+  terminal typing starts at 0:00 with the hook question as the caption.
+  Vertical cut: terminal fills the 1080×1920 frame, 32-column demo, 56px
+  mono (was 38px), captions overlaid at the top.
+- `docs/demo-story.gif` regenerated.
+
 ## v0.6.0-defense — 2026-12-10
 
 ### Added
