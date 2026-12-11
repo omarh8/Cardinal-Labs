@@ -1,5 +1,54 @@
 # Changelog
 
+## v0.7.1-defense — 2026-12-10
+
+### Fixed
+- **C3 MOC reconciliation** (flaw found by Cardinal-Bench, recorded under
+  v0.7.0): a change was treated as approved whenever the log entry's `moc` field
+  was non-empty. C3 now resolves the reference in a MOC register and requires an
+  approved, sealed record of the right kind whose window (with a configurable
+  clock tolerance, default 600 s) contains the change, whose scope covers the
+  same asset and object and admits the new value, and which permits the source
+  host. Replacements in kind cited in a `rik` field are reconciled against
+  `replacement_in_kind` records. Temporary records that expired with their value
+  still live fail. Every unreconciled entry or drift carries a reason code.
+  With no register supplied, referenced changes fail closed.
+- On Cardinal-Bench v1 (synthetic, daily cadence): MOC false reconciliation
+  90/90 → 2/90 (1/90 with 0 s tolerance), false rejection 50/150 → 0/150
+  (3/150 with 0 s tolerance); C3-only precision 82.1% → 100%, false-positive rate
+  14.3% → 0.0%. Details in `benchmark/results/results-v1-verifier-0.7.1.md`.
+
+### Added
+- `moc.py` (reconciliation and register sealing: `python3 moc.py seal|check FILE`),
+  `configs/moc_register.json` (simulated demo register), `verify.py --moc-register
+  --moc-tolerance`, and the register as an attestation subject for CLI runs.
+- `tests/test_moc.py`: 28 unit tests (empty, unknown and forged references, wrong
+  asset, object, value and origin, outside the window, unapproved states, wrong
+  kind, expired temporary records, tolerance edges, fail-closed behaviour).
+- `benchmark/scripts/run_v071.py` and `benchmark/results/results-v1-verifier-0.7.1.*`:
+  fixed-verifier results with a tolerance sweep and entry-level agreement with
+  the Appendix L reference predicate. Five tests in `benchmark/tests`.
+
+### Changed
+- `VERIFIER_VERSION` → `0.7.1-defense`. `run_checks(state, baseline,
+  moc_register=None, *, tolerance_s=None, as_of=None)`. The C3 evidence text and
+  `weekly_report` gain fields (`entries`, `moc_reasons`, register and tolerance).
+  The attestation format is unchanged; the test vectors and the spec's TV-1
+  digests were regenerated because the signed C3 evidence changed.
+- The v0.7.0 C3 is kept as `check_logic_and_setpoint_integrity_v070` (and
+  `run_checks_v070`) solely to reproduce the v0.7.0 benchmark rows; the two
+  benchmark tests that pinned the old behaviour now call it and also assert the
+  new behaviour. `run_baselines.py` still regenerates the v0.7.0 result files
+  byte for byte. v0.7.0 data and results are untouched.
+
+### Known limitations
+- Two F9 cases (changes made 86 s and 129 s after a record expired) are still
+  reconciled at the default tolerance; a 0 s tolerance trades them for three
+  false rejections of valid changes near window edges.
+- The seal detects edits to a register record; it does not authenticate the
+  register. Benchmark agreement with the reference predicate is not independent
+  validation (same authors, same rules).
+
 ## v0.7.0-defense — 2026-12-10
 
 ### Added

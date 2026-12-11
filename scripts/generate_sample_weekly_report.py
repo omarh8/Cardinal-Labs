@@ -24,6 +24,7 @@ from attestation import (  # noqa: E402
     sha256_file,
     verify_envelope,
 )
+import moc  # noqa: E402
 from verify import load_json, run_checks  # noqa: E402
 
 OUT_HTML = ROOT / "docs" / "sample-weekly-drift-report.html"
@@ -43,7 +44,7 @@ def badge(verdict: str) -> str:
 def main() -> int:
     baseline = load_json(BASELINE_PATH)
     state = load_json(SITE_PATH)
-    findings = run_checks(state, baseline)
+    findings = run_checks(state, baseline, moc.load_register(ROOT / "configs" / "moc_register.json"))
     by_id = {f["id"]: f for f in findings}
     c3, c2 = by_id["C3"], by_id["C2"]
     wr = c3.get("weekly_report") or {}

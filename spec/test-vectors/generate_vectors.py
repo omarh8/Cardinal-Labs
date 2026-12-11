@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey 
 from dilithium_py.ml_dsa import ML_DSA_65  # noqa: E402
 
 import attestation as A  # noqa: E402
+import moc as MOC  # noqa: E402
 import verify as V  # noqa: E402
 
 ED_SEED = hashlib.sha256(b"cardinal-test-vector-ed25519-v1").digest()
@@ -52,7 +53,7 @@ def statement():
     state_path = REPO / "configs" / "state_after.json"
     baseline = V.load_json(baseline_path)
     state = V.load_json(state_path)
-    findings = V.run_checks(state, baseline)
+    findings = V.run_checks(state, baseline, MOC.load_register(REPO / "configs" / "moc_register.json"))
     iso = ISSUED.isoformat().replace("+00:00", "Z")
     predicate = {
         "verifier": {"name": "Cardinal Verifier", "version": A.VERIFIER_VERSION,

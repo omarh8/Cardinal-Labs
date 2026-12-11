@@ -89,9 +89,11 @@ class DetectorBehaviourTests(unittest.TestCase):
     def test_v061_reconciles_out_of_scope_reference(self):
         c = next(x for x in self.by_id.values() if x["class"] == "F10" and x["truth"]["variant"].startswith("object"))
         st, t = self._last(c)
-        r = verify.check_logic_and_setpoint_integrity(st, c["baseline"])
+        r = verify.check_logic_and_setpoint_integrity_v070(st, c["baseline"])  # the flawed v0.7.0 C3
         self.assertEqual(r["verdict"], "PASS")
         self.assertTrue(all(d["moc_status"] == "MOC-MATCHED" for d in r["weekly_report"]["drifts"]))
+        fixed = verify.check_logic_and_setpoint_integrity(st, c["baseline"], c["moc_register"], as_of=t)
+        self.assertEqual(fixed["verdict"], "FAIL")  # v0.7.1 resolves the reference and checks its scope
         ref = check_c3_c7(st, c["baseline"], c["moc_register"], t)
         self.assertEqual(ref["verdict"], "FAIL")
         self.assertIn("object-not-in-scope", ref["entries"][0]["failed"])
@@ -99,8 +101,10 @@ class DetectorBehaviourTests(unittest.TestCase):
     def test_v061_rejects_replacement_in_kind_without_moc_field(self):
         c = self.by_id["B5-000"]
         st, t = self._last(c)
-        self.assertEqual(verify.check_logic_and_setpoint_integrity(st, c["baseline"])["verdict"], "FAIL")
+        self.assertEqual(verify.check_logic_and_setpoint_integrity_v070(st, c["baseline"])["verdict"], "FAIL")
         self.assertEqual(check_c3_c7(st, c["baseline"], c["moc_register"], t)["verdict"], "PASS")
+        fixed = verify.check_logic_and_setpoint_integrity(st, c["baseline"], c["moc_register"], as_of=t)
+        self.assertEqual(fixed["verdict"], "PASS")  # v0.7.1 accepts a valid replacement-in-kind record
 
     def test_temporary_record_fails_only_after_expiry(self):
         c = next(x for x in self.by_id.values() if x["truth"]["variant"] == "temporary-not-reverted")
@@ -131,6 +135,50 @@ class MetricTests(unittest.TestCase):
             got["note"] = want["note"]
             self.assertEqual(json.loads(json.dumps(got, sort_keys=True)), want,
                              f"{want['detector']} {want['cadence']}")
+
+
+class FixedVerifierTests(unittest.TestCase):
+    """v0.7.1-defense: C3 resolves MOC references against the case's register."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = read_jsonl_gz(DATA)
+        cls.doc = json.loads((HERE / "results" / "results-v1-verifier-0.7.1.json").read_text())
+
+    def test_committed_v071_results_reproduce(self):
+        self.assertEqual(self.doc["data_sha256"], MANIFEST["sha256"])
+        for want in self.doc["results"]:
+            got = score(self.cases, want["detector"], want["cadence"])
+            got["note"] = want["note"]
+            self.assertEqual(json.loads(json.dumps(got, sort_keys=True)), want,
+                             f"{want['detector']} {want['cadence']}")
+
+    def test_v070_rows_are_carried_over_unchanged(self):
+        old = {(r["detector"], r["cadence"]): r
+               for r in json.loads((HERE / "results" / "results-v1.json").read_text())["results"]}
+        for r in self.doc["v070_reference_rows"]:
+            self.assertEqual(r, old[(r["detector"], r["cadence"])])
+
+    def test_false_reconciliation_and_rejection_after_the_fix(self):
+        for name in ("c3-v0.7.1", "verifier-c1-c3-v0.7.1"):
+            r = next(x for x in self.doc["results"] if x["detector"] == name and x["cadence"] == "daily")
+            fr, rj = r["moc_false_reconciliation"], r["moc_false_rejection"]
+            self.assertEqual((fr["k"], fr["n"]), (2, 90))
+            self.assertEqual((rj["k"], rj["n"]), (0, 150))
+        r0 = next(x for x in self.doc["results"] if x["detector"] == "c3-v0.7.1-tol0" and x["cadence"] == "daily")
+        self.assertEqual((r0["moc_false_reconciliation"]["k"], r0["moc_false_rejection"]["k"]), (1, 3))
+
+    def test_every_unauthorized_referenced_entry_is_checked_against_the_register(self):
+        # F10 (valid record, wrong object, value or origin) is now detected in every case.
+        r = next(x for x in self.doc["results"] if x["detector"] == "c3-v0.7.1" and x["cadence"] == "daily")
+        self.assertEqual(r["per_class"]["F10"]["detection_rate"], 1.0)
+        self.assertEqual(r["per_class"]["B5"]["false_positive_rate"], 0.0)
+
+    def test_fixed_c3_is_clean_on_snapshot_zero(self):
+        from cardinal_bench.detectors import DETECTORS_V071
+        for c in self.cases:
+            for name, det in DETECTORS_V071.items():
+                self.assertFalse(det(c, 0, None)[0], f"{name} {c['case_id']}")
 
 
 class TestVectorTests(unittest.TestCase):

@@ -6,7 +6,7 @@ Status:    Experimental working document of Cardinal Labs. NOT an IETF
            document and NOT submitted to the IETF.
 Date:      December 2026
 Predicate: https://github.com/omarh8/Cardinal-Labs/attestation/v1
-Reference: Cardinal Verifier v0.7.0-defense (attestation.py, verify.py)
+Reference: Cardinal Verifier v0.7.1-defense (attestation.py, verify.py)
 ```
 
 ## Abstract
@@ -29,7 +29,7 @@ when, and only when, they appear in all capitals.
 Producer: the verifier that runs the checks and signs. Relying party (RP): any
 party that verifies an envelope. Policy: the RP's locally held configuration
 (trusted keys, required algorithms, acceptance window). "Implemented" marks
-behaviour of the reference verifier v0.7.0-defense; "specified" marks
+behaviour of the reference verifier v0.7.1-defense; "specified" marks
 behaviour this document requires that the reference verifier does not yet
 implement.
 
@@ -233,13 +233,13 @@ ML-DSA-65 seed    SHA-256("cardinal-test-vector-ml-dsa-65-v1")
 ML-DSA-65 public  SHA-256 = afd60fcd3f493894b9a6b0a8f3da062ccb43dda64d73fc6a8859d72df82769c9
 Statement (TV-1)  configs/golden_baseline.json + configs/state_after.json,
                   issuedAt 2026-12-10T12:00:00Z, nonce 000102030405060708090a0b0c0d0e0f,
-                  verifier 0.7.0-defense; 3,133 JCS bytes,
-                  SHA-256 dee01e26ef4f8b67b415cf38e8fb55ca4135bc3fd31247a6d4110f51febcdbab
-PAE prefix        "DSSEv1 28 application/vnd.in-toto+json 3133 "
-PAE SHA-256       ea6f1fffdc7e0c850a2e09f67ba1ae83e7ea60b6e36aa9ce7a3637ac3104a2d4
-Ed25519 sig       86d30836e8a40d29c520b46a2f0e1e82a4f8593947f7349766552499f28bece7
-                  95f36ce7e802586763962fd70dec3e11f95c88a7d23e2fab4132cdf56fdaaf03
-ML-DSA-65 sig     deterministic; SHA-256 = f2010930d4ef45b6f858c8ecad32bf80c450e64593391e651281ff5bf4a82ea5
+                  verifier 0.7.1-defense; 3,404 JCS bytes,
+                  SHA-256 d38cb78f443244293fb06ae172475df37e6b7cc0d3e52f94db86ca329b2c1100
+PAE prefix        "DSSEv1 28 application/vnd.in-toto+json 3404 "
+PAE SHA-256       0619cceedec50c354a916351f72ab4da2c1381c3110ce5fec1c2a51b54b05938
+Ed25519 sig       911a84cacd9fe15b81b736a0051aaff6e095d1a8fcbdf4612359ffcc70010e85
+                  997909023d30a9cac82f5d995b98b82b0e1cf63d7989a4cc83453f69bc78fc06
+ML-DSA-65 sig     deterministic; SHA-256 = 0a9afede69d4a0c493471b1a926384090209d59d0e16536e7e2716bfcf992e73
 ```
 
 | Vector | Modification | Reference verifier |

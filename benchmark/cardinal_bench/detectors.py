@@ -2,9 +2,9 @@
 
 naive-text   flag a snapshot whose export text differs from the previous one
 naive-json   flag a snapshot whose parsed export differs from the previous one
-c3-verifier    C3 of the reference verifier (verify.py; check code unchanged
-               since v0.5.0), golden baseline + its
-             MOC reconciliation; flag on FAIL
+c3-verifier    C3 of the reference verifier as released in v0.5.0 to v0.7.0
+               (verify.check_logic_and_setpoint_integrity_v070), golden
+               baseline + its MOC reconciliation; flag on FAIL
 verifier-c1-c3  C1, C2 or C3 of the reference verifier FAIL (C4 is advisory)
 c3+c7-ref    C3 drift plus the Appendix L reconciliation predicate
              (reference_c7.py), strict window (tolerance 0 s)
@@ -24,7 +24,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 import verify  # noqa: E402  (the reference verifier under test)
-from attestation import VERIFIER_VERSION  # noqa: E402
+from attestation import VERIFIER_VERSION  # noqa: E402  (current verifier; v0.7.0 rows are pinned)
 
 from .reference_c7 import check_c3_c7, parse_ts  # noqa: E402
 
@@ -59,13 +59,13 @@ def _v061_entry_decisions(state):
 
 def c3_v061(case, k, prev_k):
     st = state_at(case, k)
-    r = verify.check_logic_and_setpoint_integrity(st, case["baseline"])
+    r = verify.check_logic_and_setpoint_integrity_v070(st, case["baseline"])
     return r["verdict"] == "FAIL", _v061_entry_decisions(st)
 
 
 def verifier_v061(case, k, prev_k):
     st = state_at(case, k)
-    res = verify.run_checks(st, case["baseline"])
+    res = verify.run_checks_v070(st, case["baseline"])
     flag = any(r["verdict"] == "FAIL" for r in res if r["id"] in ("C1", "C2", "C3"))
     return flag, _v061_entry_decisions(st)
 
@@ -90,8 +90,8 @@ DETECTORS = {
 DETECTOR_NOTES = {
     "naive-text": "text diff of each export against the previous snapshot",
     "naive-json": "parsed-JSON diff against the previous snapshot (list order significant)",
-    "c3-verifier": f"verify.check_logic_and_setpoint_integrity, reference verifier {VERIFIER_VERSION}",
-    "verifier-c1-c3": f"verify.run_checks C1-C3 (C4 advisory ignored), {VERIFIER_VERSION}",
+    "c3-verifier": "verify.check_logic_and_setpoint_integrity, reference verifier 0.7.0-defense",
+    "verifier-c1-c3": "verify.run_checks C1-C3 (C4 advisory ignored), 0.7.0-defense",
     "c3+c7-ref": "Appendix L reference predicate, validity-window tolerance 0 s (same authors as generator)",
     "c3+c7-ref-tol600": "Appendix L reference predicate, validity-window tolerance 600 s",
 }
@@ -110,3 +110,51 @@ DECLARED_COVERAGE = {
     "c3+c7-ref": ["F4", "F5", "F6", "F7", "F8", "F9", "F10"],
     "c3+c7-ref-tol600": ["F4", "F5", "F6", "F7", "F8", "F9", "F10"],
 }
+
+
+# ── Detectors for the fixed verifier (v0.7.1-defense) ─────────────────
+# Kept in a separate registry so the v0.7.0 results file stays reproducible
+# byte for byte. C3 here is verify.check_logic_and_setpoint_integrity with the
+# case's MOC register passed in; it does not use benchmark labels, truth, or
+# reference_c7.py.
+
+def _v071_decisions(c3):
+    return [{"ts": e["ts"], "tag": e["tag"], "approved": e["approved"]}
+            for e in c3["weekly_report"]["entries"]]
+
+
+def _v071(tol, full):
+    def det(case, k, prev_k):
+        st = state_at(case, k)
+        if full:
+            res = verify.run_checks(st, case["baseline"], case["moc_register"],
+                                    tolerance_s=tol, as_of=eval_time(case, k))
+            flag = any(r["verdict"] == "FAIL" for r in res if r["id"] in ("C1", "C2", "C3"))
+            c3 = res[0]
+        else:
+            c3 = verify.check_logic_and_setpoint_integrity(
+                st, case["baseline"], case["moc_register"], tolerance_s=tol, as_of=eval_time(case, k))
+            flag = c3["verdict"] == "FAIL"
+        return flag, _v071_decisions(c3)
+    return det
+
+
+DETECTORS_V071 = {
+    "c3-v0.7.1": _v071(None, False),
+    "verifier-c1-c3-v0.7.1": _v071(None, True),
+    "c3-v0.7.1-tol0": _v071(0.0, False),
+    "verifier-c1-c3-v0.7.1-tol0": _v071(0.0, True),
+}
+DETECTOR_NOTES_V071 = {
+    "c3-v0.7.1": "verify.check_logic_and_setpoint_integrity with the case MOC register, default clock tolerance (600 s), verifier 0.7.1-defense",
+    "verifier-c1-c3-v0.7.1": "verify.run_checks C1-C3 with the case MOC register, default clock tolerance (600 s), verifier 0.7.1-defense",
+    "c3-v0.7.1-tol0": "same as c3-v0.7.1 with clock tolerance 0 s",
+    "verifier-c1-c3-v0.7.1-tol0": "same as verifier-c1-c3-v0.7.1 with clock tolerance 0 s",
+}
+DECLARED_COVERAGE.update({
+    "c3-v0.7.1": ["F4", "F5", "F6", "F7", "F8", "F9", "F10"],
+    "c3-v0.7.1-tol0": ["F4", "F5", "F6", "F7", "F8", "F9", "F10"],
+    "verifier-c1-c3-v0.7.1": ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"],
+    "verifier-c1-c3-v0.7.1-tol0": ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"],
+})
+ALL_DETECTORS = {**DETECTORS, **DETECTORS_V071}

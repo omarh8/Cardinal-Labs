@@ -54,6 +54,7 @@ from attestation import (
     sha256_file,
     verify_envelope,
 )
+import moc
 from verify import CONFIGS, REPORTS, load_json, run_checks
 
 DEMO_DIR = REPORTS / "demo"
@@ -85,6 +86,8 @@ def baseline_snapshot(baseline: dict) -> dict:
     state["plc_live"]["logic_crc"] = baseline["logic_fingerprint"]
     state["plc_live"]["tags"] = dict(baseline["tags"])
     state["change_log"] = []
+    # The simulated MOC system's register travels with the snapshot; C3 reconciles against it.
+    state["moc_register"] = moc.load_register(CONFIGS / "moc_register.json")
     return state
 
 

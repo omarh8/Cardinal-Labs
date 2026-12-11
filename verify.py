@@ -19,9 +19,10 @@ aligned with §6 metrics (coverage, per-site verdicts).
 """
 from __future__ import annotations
 import argparse, html, ipaddress, json, subprocess, sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
+import moc
 from attestation import (
     VERIFIER_VERSION, REQUIRED_ALGS, make_run_attestation, verify_envelope,
     sha256_file, AttestationError,
@@ -112,8 +113,140 @@ def check_protocol_write_blocking(state: dict, baseline: dict) -> dict:
     }
 
 
-def check_logic_and_setpoint_integrity(state: dict, baseline: dict) -> dict:
+def check_logic_and_setpoint_integrity(
+    state: dict, baseline: dict, moc_register=None, *,
+    tolerance_s: float | None = None, as_of: datetime | None = None,
+) -> dict:
     """C3 — Weekly drift vs golden baseline + MOC reconciliation (headline check).
+
+    Compares live PLC logic fingerprint, firmware, and baselined setpoints to
+    the approved golden baseline, then reconciles every difference with the
+    management-of-change (MOC) log. Answers the plant manager's weekly question:
+    did anything change that nobody approved?
+
+    Since v0.7.1-defense a change is reconciled only when it resolves to a real
+    record in the MOC register (see moc.py): same asset and object, inside the
+    approved window (clock tolerance, default moc.DEFAULT_TOLERANCE_S), record
+    approved with an approver, scope target admits the new value, source host
+    permitted. A non-empty reference alone is no longer enough. The register is
+    the moc_register argument, else state["moc_register"]; with no register,
+    every referenced change stays unreconciled (fail closed).
+    """
+    m = state["integrity_monitor"]
+    live = state["plc_live"]
+    change_log = list(state.get("change_log", []))
+    register = moc_register if moc_register is not None else state.get("moc_register")
+    tol = moc.DEFAULT_TOLERANCE_S if tolerance_s is None else float(tolerance_s)
+    if as_of is None:
+        as_of = moc.parse_ts(state.get("exported_at")) or datetime.now(timezone.utc)
+    drifts: list[dict] = []
+
+    live_fp = live.get("logic_fingerprint") or live.get("logic_crc")
+    base_fp = baseline.get("logic_fingerprint") or baseline.get("logic_crc")
+    if live_fp != base_fp:
+        drifts.append({"item": "logic_fingerprint", "baseline": base_fp, "live": live_fp, "kind": "logic"})
+    if live.get("firmware") != baseline.get("firmware"):
+        drifts.append({"item": "firmware", "baseline": baseline.get("firmware"),
+                       "live": live.get("firmware"), "kind": "firmware"})
+    for k, v in baseline.get("tags", {}).items():
+        live_v = live.get("tags", {}).get(k)
+        if live_v != v:
+            drifts.append({"item": k, "baseline": v, "live": live_v, "kind": "setpoint"})
+
+    rec = moc.reconcile(state, baseline, register, tolerance_s=tol, as_of=as_of)
+    entries = rec["entries"]
+
+    for d in drifts:
+        st = moc.drift_status(d["item"], d["live"], entries)
+        e = st["entry"]
+        d["moc_reasons"] = st["reasons"]
+        d["change_source"] = e["source"] if e else None
+        d["change_ts"] = e["ts"] if e else None
+        if st["reconciled"]:
+            d["moc_match"] = e["ref"]
+            d["moc_status"] = "MOC-MATCHED"
+        else:
+            d["moc_match"] = None
+            d["moc_status"] = "UNAPPROVED" if e else "UNAPPROVED-NO-LOG"
+
+    unapproved_log = [e for e in entries if not e["approved"]]
+    unapproved_drifts = [d for d in drifts if d["moc_status"] != "MOC-MATCHED"]
+    poll = m.get("poll_seconds", 9999)
+    monitor_ok = bool(m.get("enabled")) and poll <= POLL_BOUND_SECONDS
+    ok = monitor_ok and not unapproved_drifts and not unapproved_log
+
+    evidence = [
+        f"WEEKLY DRIFT REPORT — baseline {baseline.get('baseline_id')} v{baseline.get('baseline_version', '?')}",
+        f"monitor enabled: {m.get('enabled')}, poll every {poll}s (bound ≤{POLL_BOUND_SECONDS}s), alerts to {m.get('alert_channel')}",
+        f"MOC register: {'not supplied' if rec['register_records'] is None else str(rec['register_records']) + ' record(s)'}; "
+        f"clock tolerance {tol:g}s",
+    ]
+    if not drifts:
+        evidence.append("No drift from golden baseline (logic, firmware, setpoints).")
+    else:
+        evidence.append(f"{len(drifts)} drift(s) vs golden baseline:")
+        for d in drifts:
+            if d["moc_status"] == "MOC-MATCHED":
+                moc_bit = f"MOC {d['moc_match']}"
+            elif d["moc_status"] == "UNAPPROVED":
+                moc_bit = "not reconciled to a valid MOC — UNAPPROVED (" + ", ".join(d["moc_reasons"]) + ")"
+            else:
+                moc_bit = "no change-log entry — UNAPPROVED"
+            evidence.append(
+                f"  • {d['item']}: baseline={d['baseline']} → live={d['live']} "
+                f"[{d['moc_status']}; {moc_bit}"
+                + (f"; source {d['change_source']}" if d.get("change_source") else "")
+                + (f"; ts {d['change_ts']}" if d.get("change_ts") else "")
+                + "]"
+            )
+    evidence.append(
+        f"{len(change_log)} change-log entr(y/ies), {len(unapproved_log)} without a valid approved MOC"
+    )
+    for e in unapproved_log:
+        evidence.append(
+            f"  • UNRECONCILED LOG {e['tag']}: {e['from']}→{e['to']} "
+            f"source={e['source']} ts={e['ts']} ref={e['ref'] or 'none'} "
+            f"reason={', '.join(e['reasons'])}"
+        )
+
+    weekly = {
+        "headline": "Did anything change that nobody approved?",
+        "drifts": drifts,
+        "entries": entries,
+        "unapproved_drifts": len(unapproved_drifts),
+        "unapproved_log_entries": len(unapproved_log),
+        "moc_matched_drifts": sum(1 for d in drifts if d["moc_status"] == "MOC-MATCHED"),
+        "moc_tolerance_s": tol,
+        "moc_register_records": rec["register_records"],
+    }
+    return {
+        "id": "C3",
+        "name": "Logic and setpoint integrity (weekly drift / MOC)",
+        "role": "headline-weekly",
+        "verdict": "PASS" if ok else "FAIL",
+        "summary": (
+            "No unapproved drift: running logic and setpoints match the golden baseline "
+            "(or every difference reconciles to an approved MOC record)"
+            if ok else
+            f"Unapproved change detected: {len(unapproved_drifts)} drift(s) not reconciled to a valid MOC, "
+            f"{len(unapproved_log)} unreconciled log entr(y/ies)"
+            + ("" if monitor_ok else "; integrity monitor off or polling too slowly")
+        ),
+        "evidence": evidence,
+        "weekly_report": weekly,
+    }
+
+
+def check_logic_and_setpoint_integrity_v070(state: dict, baseline: dict) -> dict:
+    """LEGACY C3 as released in v0.5.0 to v0.7.0. Known flawed; NOT used by run_checks.
+
+    Kept only so the v0.7.0 rows of Cardinal-Bench (benchmark/results/results-v1.*)
+    stay reproducible. It treats a change as approved whenever the entry's `moc`
+    field is non-empty, without looking the reference up anywhere (false
+    reconciliation 90/90 on Cardinal-Bench v1). Fixed in v0.7.1-defense by
+    check_logic_and_setpoint_integrity below.
+
+    Original docstring: Weekly drift vs golden baseline + MOC reconciliation (headline check).
 
     Compares live PLC logic fingerprint, firmware, and baselined setpoints to
     the approved golden baseline, then reconciles every difference with the
@@ -280,6 +413,16 @@ def check_firmware_signing_readiness(state: dict, baseline: dict) -> dict:
     }
 
 
+def run_checks_v070(state: dict, baseline: dict) -> list[dict]:
+    """Checks as released in v0.7.0 (flawed C3). Only for reproducing v0.7.0 benchmark rows."""
+    return [
+        check_logic_and_setpoint_integrity_v070(state, baseline),
+        check_protocol_write_blocking(state, baseline),
+        check_network_write_allowlist(state),
+        check_firmware_signing_readiness(state, baseline),
+    ]
+
+
 # Demo / report order: C3 (headline weekly) → C2 (weekly) → C1 → C4 (annual)
 CHECKS = (
     check_logic_and_setpoint_integrity,
@@ -289,10 +432,12 @@ CHECKS = (
 )
 
 
-def run_checks(state: dict, baseline: dict) -> list[dict]:
+def run_checks(state: dict, baseline: dict, moc_register=None, *,
+               tolerance_s: float | None = None, as_of: datetime | None = None) -> list[dict]:
     """Run checks with C3 first (weekly drift/MOC headline)."""
     return [
-        check_logic_and_setpoint_integrity(state, baseline),
+        check_logic_and_setpoint_integrity(state, baseline, moc_register,
+                                           tolerance_s=tolerance_s, as_of=as_of),
         check_protocol_write_blocking(state, baseline),
         check_network_write_allowlist(state),
         check_firmware_signing_readiness(state, baseline),
@@ -474,6 +619,7 @@ def write_attestation_for_run(
     *,
     run_label: str,
     state_path: Path,
+    register_path: Path | None = None,
     baseline_path: Path,
     findings: list[dict],
     baseline: dict,
@@ -484,7 +630,7 @@ def write_attestation_for_run(
     env = make_run_attestation(
         run_label=run_label,
         baseline_path=baseline_path,
-        input_paths=[state_path],
+        input_paths=[state_path] + ([register_path] if register_path else []),
         findings=findings,
         site_id=state.get("site_id") or baseline.get("site_id", "demo"),
         controller_id=state.get("controller_id") or baseline.get("controller_id", "PLC-1"),
@@ -500,14 +646,16 @@ def write_attestation_for_run(
 
 # ── Modes ────────────────────────────────────────────────────────────
 
-def run_dual(baseline_path: Path) -> int:
+def run_dual(baseline_path: Path, register_path: Path | None = None,
+             tolerance_s: float | None = None) -> int:
     baseline = load_json(baseline_path)
+    register = moc.load_register(register_path) if register_path else None
     before_path = CONFIGS / "state_before.json"
     after_path = CONFIGS / "state_after.json"
     before = load_json(before_path)
     after = load_json(after_path)
-    f_before = run_checks(before, baseline)
-    f_after = run_checks(after, baseline)
+    f_before = run_checks(before, baseline, register, tolerance_s=tolerance_s)
+    f_after = run_checks(after, baseline, register, tolerance_s=tolerance_s)
 
     runs = [
         (before.get("label", "Run 1: as found"), f_before),
@@ -532,13 +680,13 @@ def run_dual(baseline_path: Path) -> int:
     a1 = write_attestation_for_run(
         run_label=before.get("label", "Run 1: as found"),
         state_path=before_path, baseline_path=baseline_path,
-        findings=f_before, baseline=baseline, state=before,
+        register_path=register_path, findings=f_before, baseline=baseline, state=before,
         out_name="run1_as_found.intoto.json",
     )
     a2 = write_attestation_for_run(
         run_label=after.get("label", "Run 2: after fix"),
         state_path=after_path, baseline_path=baseline_path,
-        findings=f_after, baseline=baseline, state=after,
+        register_path=register_path, findings=f_after, baseline=baseline, state=after,
         out_name="run2_after_fix.intoto.json",
     )
 
@@ -565,9 +713,11 @@ def run_dual(baseline_path: Path) -> int:
     return 0
 
 
-def run_fleet(baseline_path: Path) -> int:
+def run_fleet(baseline_path: Path, register_path: Path | None = None,
+              tolerance_s: float | None = None) -> int:
     """§6 fleet-scale demo: verify several simulated site configs, summarize."""
     baseline = load_json(baseline_path)
+    register = moc.load_register(register_path) if register_path else None
     sites = sorted(FLEET_DIR.glob("*.json"))
     if not sites:
         print("no fleet configs in", FLEET_DIR, file=sys.stderr)
@@ -580,7 +730,7 @@ def run_fleet(baseline_path: Path) -> int:
     print("=== Fleet verification (§6) ===")
     for path in sites:
         state = load_json(path)
-        findings = run_checks(state, baseline)
+        findings = run_checks(state, baseline, register, tolerance_s=tolerance_s)
         label = state.get("label") or path.stem
         fleet_runs.append((label, findings))
         print_weekly_c3_report(label, findings)
@@ -595,6 +745,7 @@ def run_fleet(baseline_path: Path) -> int:
             print(f"  {f['verdict']:9} {f['id']} {f['name']}")
         env_path = write_attestation_for_run(
             run_label=label, state_path=path, baseline_path=baseline_path,
+            register_path=register_path,
             findings=findings, baseline=baseline, state=state,
             out_name=f"fleet_{path.stem}.intoto.json",
         )
@@ -668,11 +819,22 @@ def main(argv=None) -> int:
     ap.add_argument("--fleet", action="store_true",
                     help="Verify all configs under configs/fleet/ (§6)")
     ap.add_argument("--baseline", default=str(CONFIGS / "golden_baseline.json"))
+    ap.add_argument("--moc-register", default=str(CONFIGS / "moc_register.json"),
+                    help="machine-readable MOC register (JSON); with no register every referenced "
+                         "change stays unreconciled. Default: configs/moc_register.json (simulated)")
+    ap.add_argument("--moc-tolerance", type=float, default=None,
+                    help=f"clock tolerance in seconds for MOC validity windows "
+                         f"(default {moc.DEFAULT_TOLERANCE_S:g})")
     args = ap.parse_args(argv)
     baseline_path = Path(args.baseline)
+    reg = Path(args.moc_register)
+    register_path = reg if reg.exists() else None
+    if register_path is None:
+        print(f"warning: MOC register {reg} not found; referenced changes cannot be reconciled",
+              file=sys.stderr)
     if args.fleet:
-        return run_fleet(baseline_path)
-    return run_dual(baseline_path)
+        return run_fleet(baseline_path, register_path, args.moc_tolerance)
+    return run_dual(baseline_path, register_path, args.moc_tolerance)
 
 
 if __name__ == "__main__":

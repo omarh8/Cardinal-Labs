@@ -5,7 +5,7 @@ import math
 import statistics
 import time
 
-from .detectors import DECLARED_COVERAGE, DETECTORS
+from .detectors import ALL_DETECTORS as DETECTORS, DECLARED_COVERAGE
 
 CADENCES = {"daily": 24, "weekly": 168}
 

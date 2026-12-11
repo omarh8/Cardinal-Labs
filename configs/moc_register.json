@@ -1,0 +1,210 @@
+{
+  "simulated": true,
+  "note": "SIMULATED demo MOC register for the configs/ demo and fleet states. Not field data. Re-seal after editing: python3 moc.py seal configs/moc_register.json",
+  "records": [
+    {
+      "id": "MOC-0001",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-11-01T09:00:00Z",
+      "valid_from": "2026-11-01T09:00:00Z",
+      "valid_until": null,
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "CL_DOSING_SP",
+          "target": {
+            "value": 1.5
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "HI_LEVEL_ALARM_EN",
+          "target": {
+            "value": 1
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "HI_LEVEL_SP",
+          "target": {
+            "value": 90
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "LO_CL_ALARM_EN",
+          "target": {
+            "value": 1
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "LO_CL_SP",
+          "target": {
+            "value": 0.5
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "PUMP_START_SP",
+          "target": {
+            "value": 40
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "PUMP_STOP_SP",
+          "target": {
+            "value": 80
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "ALARM_HORN_EN",
+          "target": {
+            "value": 1
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "logic",
+          "object_id": "logic_fingerprint",
+          "target": {
+            "digest": "C4D14AB5"
+          }
+        },
+        {
+          "asset": "PLC-1",
+          "object_type": "firmware",
+          "object_id": "firmware",
+          "target": {
+            "version": "3.5.19"
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.10.20.5"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:2d1a2615bd22380db2792d39587f5b3d8b95a4b3f467257282f230be2c467b10"
+    },
+    {
+      "id": "MOC-0007",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-11-30T16:00:00Z",
+      "valid_from": "2026-12-01T00:00:00Z",
+      "valid_until": "2027-03-01T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "PUMP_START_SP",
+          "target": {
+            "value": 40
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.10.20.5"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:597118cdd391164f0459305381911a556fc185e2a75cff34251c76de3e4c0387"
+    },
+    {
+      "id": "MOC-0012",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-11-30T16:00:00Z",
+      "valid_from": "2026-12-01T00:00:00Z",
+      "valid_until": "2027-03-01T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-3",
+          "object_type": "tag",
+          "object_id": "PUMP_STOP_SP",
+          "target": {
+            "value": 80
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.10.20.5"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:adf4d8fb27ab384bcda6a24ef910ee0f3d8a59c9a5af4d3f12bb7b6f4ad919c2"
+    },
+    {
+      "id": "MOC-0042",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-12-01T15:00:00Z",
+      "valid_from": "2026-12-02T00:00:00Z",
+      "valid_until": "2026-12-31T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-1",
+          "object_type": "tag",
+          "object_id": "PUMP_STOP_SP",
+          "target": {
+            "value": 78
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.10.20.5"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:035b1bf7f30faee72ece7dc30d2a1f2e5fd5d0bc7a45e4d09bce7b640d9b70f6"
+    }
+  ]
+}

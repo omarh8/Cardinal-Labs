@@ -1,6 +1,6 @@
 # Cardinal Verifier (defense-only lab prototype)
 
-**Cardinal Labs** — Apache License 2.0 · `v0.7.0-defense`
+**Cardinal Labs** — Apache License 2.0 · `v0.7.1-defense`
 
 **Headline check — C3 weekly drift / MOC:** did anything change on the PLC
 that nobody approved?
@@ -61,11 +61,70 @@ byte-for-byte and re-derive every committed number.
 .venv/bin/python -m unittest discover -s benchmark/tests -v
 ```
 
-Headline, on synthetic data only: this verifier's C3 reconciliation accepts any
-non-empty MOC reference, so it judged all 90 unauthorized-but-referenced changes
-approved; the reference reconciliation judged 1 of 90 approved, with residual
-errors traced to controller clock offset. See the benchmark README for the
-full results and limitations.
+Headline, on synthetic data only: the C3 reconciliation released in v0.7.0
+accepted any non-empty MOC reference, so it judged all 90
+unauthorized-but-referenced changes approved (and rejected 50 of 150 authorized
+ones); the reference reconciliation judged 1 of 90 approved, with residual
+errors traced to controller clock offset. **v0.7.1 fixes C3** (next section).
+See the benchmark README for the full results and limitations.
+
+## C3 MOC reconciliation fix (new in v0.7.1)
+
+Cardinal-Bench showed that C3 in v0.5.0 to v0.7.0 treated a change as approved
+whenever the change-log entry's `moc` field was non-empty. From v0.7.1 a change
+is reconciled only when it resolves to a real record in a machine-readable MOC
+register ([`moc.py`](moc.py), `configs/moc_register.json` for the demo):
+
+| Must hold | Reason code when it does not |
+|---|---|
+| the cited record exists and its seal (`digest`) still matches its content | `unknown-reference`, `record-digest-mismatch` |
+| record state is `approved`, has an approver, and was approved no later than the change | `record-not-approved`, `record-has-no-approver`, `approved-after-change` |
+| `moc` cites a `moc` record, `rik` a replacement-in-kind record | `reference-resolves-to-wrong-record-kind` |
+| the change time is inside the validity window (clock tolerance on both edges) | `outside-validity-window` |
+| same asset, same object, and a scope target that admits the new value | `asset-not-in-scope`, `object-not-in-scope`, `value-not-admitted-by-scope-target` |
+| the source host is a permitted origin | `source-not-a-permitted-origin` |
+| a temporary record has not expired while its value is still live | `temporary-record-expired-value-still-live` |
+
+An entry with no reference fails with `no-reference`; with no register at all,
+every referenced entry fails closed (`no-moc-register-supplied`). A drift is
+reconciled only if the latest log entry for that object was approved and left it
+at its live value. The weekly report prints the reason for every unreconciled
+entry and drift.
+
+```bash
+python3 verify.py --moc-register configs/moc_register.json --moc-tolerance 600
+```
+
+`--moc-tolerance` (seconds, default **600**) is the allowed controller-versus-MOC
+clock difference. On Cardinal-Bench 300 to 600 s scored identically (2/90 false
+reconciliation, 0/150 false rejection); 600 s is the default because it is the
+value the v0.7.0 benchmark reported and leaves headroom over the ±300 s offset
+the generator draws. Library use: `verify.run_checks(state, baseline, register,
+tolerance_s=..., as_of=...)`. The register may also travel in
+`state["moc_register"]`.
+
+**How this differs from the benchmark's reference predicate**
+(`benchmark/cardinal_bench/reference_c7.py`). The shipped check is separate code
+(`moc.py`), takes no labels from the benchmark and is scored on the same data.
+It adds checks the reference does not make: the record seal, an approver on the
+record, approval no later than the change, `moc`/`rik` kind matching in both
+directions, and fail-closed handling of a missing register or unparseable
+timestamp. It reports machine-readable reasons, and it reconciles a drift
+against the *latest* log entry for the object (the reference uses the latest
+entry whose new value equals the live value). It does **not** call the reference
+code. **Caveat:** on Cardinal-Bench the two make identical decisions on all
+325 entries, because the generator's records never exercise those extra checks.
+That agreement is a consistency check between two implementations written by the
+same authors against the same Appendix L rules, not independent validation; the
+extra checks are covered by unit tests (`tests/test_moc.py`) instead. The seal
+detects edits to a record, it does not authenticate the register: a register
+must come from the MOC system over a trusted path.
+
+The v0.7.0 C3 remains in `verify.py` as `check_logic_and_setpoint_integrity_v070`
+only so the v0.7.0 benchmark rows stay reproducible; `run_checks` does not use
+it. Results for the fixed verifier are in
+`benchmark/results/results-v1-verifier-0.7.1.{json,md}`, next to the unchanged
+v0.7.0 files.
 
 ## Predicate specification and test vectors (new in v0.7.0)
 
@@ -95,7 +154,7 @@ Site B integrity-gap run, simulated lab data. Regenerate with
 | 4 | C4 | Firmware-signing readiness (PQC migration flag) | **Annual advisory** |
 
 C3 lists each drift (logic fingerprint, firmware, setpoints), states whether
-an MOC entry matches it, and flags anything unapproved.
+a valid approved MOC record covers it, and flags anything unapproved.
 
 ## Purpose
 

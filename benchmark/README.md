@@ -4,7 +4,8 @@ Cardinal-Bench is an open, reproducible, **synthetic** benchmark that implements
 the specification in Appendix I of the Cardinal Labs paper ("Measuring the Reach
 of a Single Flaw", December 2026 draft). It labels configuration-level faults
 (F1–F12) and benign changes (B1–B5) on simulated controllers, and scores
-detectors on them. It was released with tag `v0.7.0-defense`.
+detectors on them. It was released with tag `v0.7.0-defense`; the fixed verifier
+(`v0.7.1-defense`) is scored in the last section.
 
 > **All results in this directory are measured on synthetic data that this
 > repository generates.** The data are not field data, are not drawn from any
@@ -44,7 +45,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # repo root
 | `data/cardinal-bench-v1.jsonl.gz` | 950 cases, one JSON object per line |
 | `data/MANIFEST.json` | seed, counts, SHA-256 |
 | `data/sample/` | three expanded cases (F9, F10, B4) for reading |
-| `results/results-v1.json`, `.md` | deterministic scores (re-derived by a test) |
+| `results/results-v1.json`, `.md` | v0.7.0 scores (unchanged; re-derived by a test) |
+| `results/results-v1-verifier-0.7.1.json`, `.md` | scores for the fixed verifier, tolerance sweep, agreement with the reference predicate |
+| `scripts/run_v071.py` | scores the v0.7.1 detectors and writes the files above |
 | `results/runtime-v1.json`, `signing-v1.json` | machine-dependent timings |
 | `tests/test_benchmark.py` | determinism, schema, behaviour and result-reproduction tests |
 
@@ -195,3 +198,39 @@ What the numbers show, on this synthetic data:
 
 Cite the tag: Cardinal Labs, *Cardinal-Bench v1*, in Cardinal Verifier
 `v0.7.0-defense`, https://github.com/omarh8/Cardinal-Labs/tree/v0.7.0-defense/benchmark.
+
+## Fixed verifier (v0.7.1-defense)
+
+Finding 1 above led to a fix: C3 now resolves each MOC reference in the case's
+`moc_register` (see the repository README, "C3 MOC reconciliation fix"). The
+v0.7.0 data and result files are unchanged; the v0.7.1 scores are in
+`results/results-v1-verifier-0.7.1.{json,md}`, produced by
+`python3 benchmark/scripts/run_v071.py`. The detectors `c3-verifier` and
+`verifier-c1-c3` above still score the v0.7.0 C3 (`verify.check_logic_and_setpoint_integrity_v070`).
+New detectors: `c3-v0.7.1` and `verifier-c1-c3-v0.7.1` (default 600 s clock
+tolerance) and the same with `-tol0`.
+
+| Detector (daily) | Precision | Recall | FPR | MOC false reconciliation | MOC false rejection |
+|---|---|---|---|---|---|
+| c3-verifier (v0.7.0) | 82.1 % [77.1, 86.1] | 38.2 % [34.4, 42.1] | 14.3 % [11.0, 18.3] | 90/90 = 100 % [95.9, 100] | 50/150 = 33.3 % [26.3, 41.2] |
+| c3-v0.7.1 | 100 % [98.8, 100] | 54.5 % [50.5, 58.4] | 0.0 % [0.0, 1.1] | 2/90 = 2.2 % [0.6, 7.7] | 0/150 = 0.0 % [0.0, 2.5] |
+| c3-v0.7.1-tol0 | 99.1 % [97.4, 99.7] | 54.7 % [50.7, 58.6] | 0.9 % [0.3, 2.5] | 1/90 = 1.1 % [0.2, 6.0] | 3/150 = 2.0 % [0.7, 5.7] |
+| verifier-c1-c3 (v0.7.0) | 88.3 % [85.0, 91.0] | 63.2 % [59.2, 66.9] | 14.3 % [11.0, 18.3] | 90/90 = 100 % [95.9, 100] | 50/150 = 33.3 % [26.3, 41.2] |
+| verifier-c1-c3-v0.7.1 | 100 % [99.2, 100] | 79.5 % [76.1, 82.5] | 0.0 % [0.0, 1.1] | 2/90 = 2.2 % [0.6, 7.7] | 0/150 = 0.0 % [0.0, 2.5] |
+| verifier-c1-c3-v0.7.1-tol0 | 99.4 % [98.2, 99.8] | 79.7 % [76.3, 82.7] | 0.9 % [0.3, 2.5] | 1/90 = 1.1 % [0.2, 6.0] | 3/150 = 2.0 % [0.7, 5.7] |
+
+Weekly cadence gives the same precision and recall. Clock tolerances of 300 to
+600 s score identically (2/90, 0/150); 900 s and above add one more false
+reconciliation. The two remaining false reconciliations at the default are F9
+changes made 86 s and 129 s after the cited record expired, inside the 600 s
+tolerance. At 0 s the three false rejections are B4 changes within the
+controller-clock offset of a window edge.
+
+**These are consistency results, not independent evidence.** The shipped C3
+(`moc.py`) makes exactly the same 325 entry-level decisions as the Appendix L
+reference predicate on this data, at both tolerances. The generator, the labels,
+the reference predicate and the fix were written by the same authors, and the
+generator never creates a tampered register record or an approval dated after
+the change, so the extra checks in `moc.py` are not exercised here (they are
+covered by `tests/test_moc.py`). Recall is still bounded by what C3 can see:
+F7-hidden, F11 and F12 are outside its scope.

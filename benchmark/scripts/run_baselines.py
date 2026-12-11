@@ -20,9 +20,14 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 
 from cardinal_bench import BENCH_VERSION  # noqa: E402
-from cardinal_bench.detectors import DETECTORS, DETECTOR_NOTES, VERIFIER_VERSION  # noqa: E402
+from cardinal_bench.detectors import DETECTORS, DETECTOR_NOTES  # noqa: E402
 from cardinal_bench.generator import generate, read_jsonl_gz  # noqa: E402
 from cardinal_bench.metrics import CADENCES, score  # noqa: E402
+
+
+# This script regenerates the v0.7.0 result files (the detectors it scores use the
+# v0.7.0 C3 kept in verify.py). Results for the fixed verifier come from run_v071.py.
+VERIFIER_VERSION = "0.7.0-defense"
 
 
 def fmt(x, pct=True):
