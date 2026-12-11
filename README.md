@@ -1,6 +1,75 @@
-# Cardinal Verifier (defense-only lab prototype)
+# Cardinal Labs — Cardinal Verifier (defense-only, read-only)
 
 **Cardinal Labs** — Apache License 2.0 · `v0.7.1-defense`
+
+## Mission
+
+Cardinal Labs is an applied frontier research lab. Our goal is to build a
+**from-scratch, full-stack cybersecurity foundation model** that reasons across:
+
+- **Enterprise and workplace** systems
+- **Cloud** infrastructure
+- **Identity** (human, machine and agentic)
+- **Autonomous SOC and root-cause analysis**
+- **AI and code security**
+- **Critical infrastructure** (OT/ICS, 5G, IoT)
+
+The design principle is *one shared representation, one training loop, many
+deterministic verifiers*: model outputs are checked by programs that can be
+audited, rather than being trusted because they sound plausible. The model is
+meant for **defense only** and is **read-only** by design: it works on exported
+configuration, logs and state, and never writes to or sends commands to real
+devices, networks or production systems.
+
+## Where this repository fits
+
+This repository is the **first beachhead**: the open-source, defense-only,
+read-only **deterministic OT/ICS verifier** (`v0.7.1-defense`). It does four
+things to exported controller state: **Export, Compare, Reconcile, Attest**.
+It compares a simulated plant's exported state to an approved baseline,
+reconciles each difference against the management-of-change (MOC) register,
+and seals the run as a hybrid **Ed25519 + ML-DSA-65** signed attestation.
+
+It is the piece of the plan that exists today, and it is meant to serve as:
+
+1. **A ground-truth verification engine.** Its verdicts come from explicit
+   predicates and a signed, reproducible record, not from a model's opinion.
+2. **A reward oracle for verifiable-reward training (RLVR).** The intended
+   scoring is `+1` when a claim is verified, `-1` when it is refuted and
+   `0` when it cannot be verified. Unverifiable claims are never rewarded.
+
+### Status — what exists and what does not
+
+| Item | Status |
+|---|---|
+| OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.7.1-defense`) |
+| Cardinal-Bench synthetic benchmark | **Implemented** (see limits below) |
+| `+1` / `-1` / `0` reward interface | **Design only.** The verifier today reports PASS, FAIL and reconciliation reasons; no training loop consumes it |
+| Cybersecurity foundation model | **In design and development. Not yet trained.** No weights, checkpoints or model results exist or are claimed |
+| Verifiers for enterprise, cloud, identity, SOC/RCA and AI/code security | **Planned.** None are implemented |
+
+This repository contains **no model code and no training code**. Nothing here
+claims customers, field deployments, partnerships or compliance
+certification.
+
+### Honest limits of v0.7.1
+
+- **The benchmark data is synthetic.** Cardinal-Bench results say nothing
+  about real plants.
+- **The reference checker shares authors with the verifier.** Agreement between
+  the shipped C3 and the benchmark's reference predicate is a consistency
+  check between two implementations written by the same authors, not
+  independent validation.
+- **MOC reconciliation fails closed without a register.** With no register
+  supplied, every referenced change is treated as unreconciled
+  (`no-moc-register-supplied`).
+- **2 of 90 unauthorized-but-referenced changes are still falsely reconciled**
+  on Cardinal-Bench: changes made 86 s and 129 s after the record's expiry,
+  which fall inside the default 600 s clock tolerance.
+
+---
+
+## Cardinal Verifier (defense-only lab prototype)
 
 **Headline check — C3 weekly drift / MOC:** did anything change on the PLC
 that nobody approved?
