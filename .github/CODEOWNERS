@@ -1,0 +1,8 @@
+# Code owners for Cardinal-Labs.
+# Changes to CI, agent configuration and agent instructions need review by the owner.
+# CODEOWNERS takes effect as a review requirement only when branch protection or a
+# ruleset requires review from code owners.
+
+/.github/    @omarh8
+/.cursor/    @omarh8
+/AGENTS.md   @omarh8

@@ -83,3 +83,13 @@ results.
 
 Report vulnerabilities privately to **omar@cardinallab.io** (see
 [`SECURITY.md`](SECURITY.md)). Do not open public issues for them.
+
+## Cursor Cloud specific instructions
+
+Cloud agent environments are configured in `.cursor/environment.json`:
+`baseInstall` installs `poppler-utils` (needed by `./run_demo.sh`),
+`python3-venv`, and gitleaks 8.30.1 (checksum-verified); `install` creates
+`.venv` and installs `requirements.txt`. Project rules are in
+`.cursor/rules/cardinal-labs.mdc`. If `.venv` is missing, run the install
+command above. Use `.venv/bin/python` for the test commands, and
+`gitleaks git --redact --no-banner .` for the secret scan.
