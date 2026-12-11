@@ -1,0 +1,18 @@
+# gitleaks configuration for Cardinal-Labs.
+# Uses the default gitleaks rules plus the allowlist below.
+title = "Cardinal-Labs gitleaks config"
+
+[extend]
+useDefault = true
+
+# Reviewed false positive: in the initial commit 75b35cc, line 106 of
+# attestation.py is the function signature
+#   def sign_statement(statement: dict, key: Ed25519PrivateKey | None = None)
+# The generic-api-key rule matched the "key: <type name>" annotation. No
+# credential is present. The line has since moved, so only this historical
+# fingerprint is allowlisted.
+[[allowlists]]
+description = "False positive: type annotation 'key: Ed25519PrivateKey' in attestation.py at 75b35cc"
+commits = ["75b35cc5bb2a547dcdbef60a1a56d6f93837f894"]
+paths = ['''attestation\.py''']
+rules = ["generic-api-key"]
