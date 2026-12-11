@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.7.0-defense — 2026-12-10
+
+### Added
+- **Cardinal-Bench v1** (`benchmark/`): deterministic generator for the
+  paper's Appendix I benchmark (fault classes F1–F12, benign classes B1–B5,
+  clean cases), 950 cases with fixed master seed 20261210, JSON Schema for
+  cases, dependency-free validator, six detectors (naive text and JSON diff,
+  verifier C3, verifier C1–C3, Appendix L reference reconciliation with 0 s
+  and 600 s window tolerance), metrics (precision, recall, FPR with Wilson
+  intervals, time to detect at daily and weekly cadence, MOC false
+  reconciliation and false rejection), seed and clock-offset sensitivity,
+  signing-cost measurement, tests and README. Synthetic data only.
+- **Predicate specification** (`spec/cardinal-verification-predicate-v1.md`)
+  and 13 **test vectors** (`spec/test-vectors/`) generated and checked with
+  this verifier using test-only keys derived from published seeds.
+
+### Changed
+- `VERIFIER_VERSION` → `0.7.0-defense`. No change to check logic
+  (`verify.py` is unchanged since v0.5.0) or to the attestation format.
+
+### Findings recorded (synthetic benchmark)
+- C3's MOC reconciliation treats any non-empty `moc` field as approval: it
+  does not resolve the reference, check record state, validity window, scope,
+  target value or origin, and it rejects replacements in kind recorded outside
+  the `moc` field. Documented as a known limitation; a fix is left to a later
+  release so that the benchmark measures the released behaviour.
+
 ## v0.6.1-defense — 2026-12-10
 
 ### Fixed

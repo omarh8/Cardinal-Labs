@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/omarh8/Cardinal-Labs/benchmark/schema/case/v1",
+  "title": "Cardinal-Bench v1 case",
+  "description": "One simulated controller observed through daily configuration exports. Synthetic data only.",
+  "type": "object",
+  "required": ["schema", "bench_version", "case_id", "seed", "class", "class_name", "t0", "injected_at_h",
+               "baseline", "moc_register", "exports", "snapshots", "truth", "site_params"],
+  "properties": {
+    "schema": {"const": "https://github.com/omarh8/Cardinal-Labs/benchmark/schema/case/v1"},
+    "bench_version": {"type": "string"},
+    "case_id": {"type": "string", "pattern": "^(F([1-9]|1[0-2])|B[1-5]|CLEAN)-[0-9]{3}$"},
+    "seed": {"type": "integer", "description": "first 64 bits of SHA-256(\"cardinal-bench/v1|<master>|<class>|<index>\")"},
+    "class": {"enum": ["F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12","B1","B2","B3","B4","B5","CLEAN"]},
+    "class_name": {"type": "string"},
+    "t0": {"type": "string", "format": "date-time", "description": "time of snapshot 0 (UTC)"},
+    "injected_at_h": {"type": ["number", "null"], "description": "true time of the labeled event, hours after t0; null for CLEAN"},
+    "baseline": {
+      "type": "object",
+      "description": "golden baseline in the reference verifier's format (configs/golden_baseline.json), plus approved_writers and approved_wireless",
+      "required": ["baseline_id", "baseline_version", "logic_fingerprint", "firmware", "fw_signing",
+                   "update_path_accepts_pqc", "site_id", "controller_id", "tags", "safety_relevant_tags"]
+    },
+    "moc_register": {
+      "type": "array",
+      "description": "machine-readable MOC records in the form of paper Appendix L",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "state", "approvers", "approved_at", "valid_from", "valid_until",
+                     "temporary", "expires", "scope", "permitted_origins", "digest"],
+        "properties": {
+          "kind": {"enum": ["moc", "replacement_in_kind"]},
+          "state": {"enum": ["draft", "approved", "rejected", "closed"]},
+          "valid_until": {"type": ["string", "null"]},
+          "expires": {"type": ["string", "null"], "description": "expiry of a temporary record"},
+          "scope": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["asset", "object_type", "object_id", "target"],
+              "properties": {
+                "object_type": {"enum": ["tag", "logic", "firmware", "hardware"]},
+                "target": {"type": "object", "description": "one of {value}, {min,max}, {digest}, {version}, {any:true}"}
+              }
+            }
+          },
+          "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+        }
+      }
+    },
+    "exports": {
+      "type": "array", "minItems": 1,
+      "description": "distinct export texts (JSON documents in the reference verifier's state format, plus wireless_observed and plc_live.module_serial), exactly as a collector would store them",
+      "items": {"type": "string"}
+    },
+    "snapshots": {
+      "type": "array", "minItems": 15, "maxItems": 15,
+      "items": {
+        "type": "object",
+        "required": ["t_h", "exported_at", "export"],
+        "properties": {
+          "t_h": {"type": "integer", "description": "0, 24, ..., 336"},
+          "exported_at": {"type": "string", "format": "date-time"},
+          "export": {"type": "integer", "description": "index into exports"}
+        }
+      }
+    },
+    "truth": {
+      "type": "object",
+      "required": ["label", "class", "variant", "violation_start_h", "observable_in_exports",
+                   "changed_objects", "log_entries", "hidden"],
+      "properties": {
+        "label": {"enum": ["COMPLIANT", "VIOLATION"]},
+        "violation_start_h": {"type": ["number", "null"], "description": "true start of the violation; for an unreverted temporary change, the record's expiry"},
+        "observable_in_exports": {"type": "boolean", "description": "false when no export reflects the fault (F7 hidden variant)"},
+        "log_entries": {
+          "type": "array",
+          "description": "ground-truth authorization of each change-log entry, in log order",
+          "items": {"type": "object", "required": ["ts", "tag", "authorized", "reason"]}
+        },
+        "hidden": {"type": ["object", "null"], "description": "ground truth not visible in exports"}
+      }
+    },
+    "site_params": {
+      "type": "object",
+      "required": ["clock_offset_s", "approved_origins"],
+      "properties": {"clock_offset_s": {"type": "integer", "description": "controller clock minus MOC-system clock"}}
+    }
+  }
+}

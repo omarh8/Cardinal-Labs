@@ -1,0 +1,50 @@
+{
+  "python": "3.13.5",
+  "machine": "x86_64",
+  "cpu_count": 8,
+  "pae_bytes": 3177,
+  "libraries": {
+    "cryptography": "46.0.7",
+    "dilithium-py": "1.5.1"
+  },
+  "ed25519": {
+    "sign": {
+      "n": 100,
+      "median_ms": 0.099,
+      "p25_ms": 0.095,
+      "p75_ms": 0.105,
+      "min_ms": 0.077,
+      "max_ms": 0.226
+    },
+    "verify": {
+      "n": 100,
+      "median_ms": 0.136,
+      "p25_ms": 0.134,
+      "p75_ms": 0.138,
+      "min_ms": 0.13,
+      "max_ms": 0.213
+    },
+    "sig_bytes": 64
+  },
+  "ml_dsa_65": {
+    "sign": {
+      "n": 100,
+      "median_ms": 36.405,
+      "p25_ms": 22.727,
+      "p75_ms": 57.703,
+      "min_ms": 16.864,
+      "max_ms": 254.116
+    },
+    "verify": {
+      "n": 100,
+      "median_ms": 8.181,
+      "p25_ms": 8.129,
+      "p75_ms": 8.354,
+      "min_ms": 8.057,
+      "max_ms": 13.909
+    },
+    "sig_bytes": 3309,
+    "pk_bytes": 1952,
+    "sk_bytes": 4032
+  }
+}

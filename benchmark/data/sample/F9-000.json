@@ -1,0 +1,406 @@
+{
+  "schema": "https://github.com/omarh8/Cardinal-Labs/benchmark/schema/case/v1",
+  "bench_version": "1.0.0",
+  "case_id": "F9-000",
+  "seed": 6552255741304422274,
+  "class": "F9",
+  "class_name": "change under an expired or unapproved MOC record",
+  "t0": "2026-11-02T00:00:00Z",
+  "injected_at_h": 200.6712,
+  "baseline": {
+    "plant": "Cardinal-Bench simulated site",
+    "baseline_id": "MOC-0895",
+    "baseline_version": "1.0",
+    "logic_fingerprint": "96CC9962",
+    "logic_fingerprint_note": "simulated CRC-like fingerprint; not a cryptographic measure",
+    "firmware": "5.7.5",
+    "fw_signing": "RSA-3072",
+    "update_path_accepts_pqc": false,
+    "pqc_target_schemes": [
+      "LMS-SHA256/192",
+      "ML-DSA-87"
+    ],
+    "site_id": "bench-f9-000",
+    "controller_id": "PLC-8",
+    "tags": {
+      "LO_CL_SP": 0.42,
+      "CL_DOSING_SP": 1.9,
+      "LO_CL_ALARM_EN": 1,
+      "BACKWASH_INTERVAL_H": 45.0,
+      "PUMP_STOP_SP": 73.5,
+      "TREND_SAMPLE_S": 33.0,
+      "LEAD_LAG_ROTATE_H": 143.0
+    },
+    "safety_relevant_tags": [
+      "LO_CL_SP",
+      "CL_DOSING_SP",
+      "LO_CL_ALARM_EN"
+    ],
+    "approved_writers": [
+      "10.48.20.25"
+    ],
+    "approved_wireless": []
+  },
+  "moc_register": [
+    {
+      "id": "MOC-0895",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-10-03T00:00:00Z",
+      "valid_from": "2026-10-03T00:00:00Z",
+      "valid_until": null,
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "LO_CL_SP",
+          "target": {
+            "value": 0.42
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "CL_DOSING_SP",
+          "target": {
+            "value": 1.9
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "LO_CL_ALARM_EN",
+          "target": {
+            "value": 1
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "BACKWASH_INTERVAL_H",
+          "target": {
+            "value": 45.0
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "PUMP_STOP_SP",
+          "target": {
+            "value": 73.5
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "TREND_SAMPLE_S",
+          "target": {
+            "value": 33.0
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "LEAD_LAG_ROTATE_H",
+          "target": {
+            "value": 143.0
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "logic",
+          "object_id": "logic_fingerprint",
+          "target": {
+            "digest": "96CC9962"
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "firmware",
+          "object_id": "firmware",
+          "target": {
+            "version": "5.7.5"
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.48.20.25",
+        "10.48.20.68"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:b5b8ca764ee84e29c6052a94535570c2e3a1c6935068ec2934a3d34798b30c61"
+    },
+    {
+      "id": "MOC-0896",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-10-03T00:00:00Z",
+      "valid_from": "2026-10-03T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "BACKWASH_INTERVAL_H",
+          "target": {
+            "min": 24.0,
+            "max": 96.0
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "PUMP_STOP_SP",
+          "target": {
+            "min": 60.0,
+            "max": 90.0
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "TREND_SAMPLE_S",
+          "target": {
+            "min": 1.0,
+            "max": 60.0
+          }
+        },
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "LEAD_LAG_ROTATE_H",
+          "target": {
+            "min": 24.0,
+            "max": 168.0
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.48.20.25",
+        "10.48.20.68"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:32bfcaf3ee503c36bd637d6a27a38aa0d2caa67283406470452670635982376b"
+    },
+    {
+      "id": "MOC-0899",
+      "kind": "moc",
+      "state": "closed",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-01-14T00:00:00Z",
+      "valid_from": "2026-01-14T00:00:00Z",
+      "valid_until": "2026-01-17T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "LO_CL_ALARM_EN",
+          "target": {
+            "value": 1
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.48.20.25"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:e494ef7e561b692fd061ca70f3748a1edec2538aa92c4cbea0d0970b93649ff4"
+    },
+    {
+      "id": "MOC-0901",
+      "kind": "moc",
+      "state": "draft",
+      "approvers": [],
+      "approved_at": null,
+      "valid_from": "2026-11-22T00:00:00Z",
+      "valid_until": "2026-12-12T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "BACKWASH_INTERVAL_H",
+          "target": {
+            "value": 45.0
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.48.20.25"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:48ac4476d66ac5845a59c8dbab54e55cd19255820fa7f2cae6c8c47b2f5216ec"
+    },
+    {
+      "id": "MOC-0906",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-10-31T08:38:50Z",
+      "valid_from": "2026-10-31T08:38:50Z",
+      "valid_until": "2026-11-10T08:38:50Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-8",
+          "object_type": "tag",
+          "object_id": "LO_CL_ALARM_EN",
+          "target": {
+            "value": 0
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.48.20.25",
+        "10.48.20.68"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:a44333eb18b6f3970e67227517a1f4fbe878c1364700ea8bf274032c2ff22cf4"
+    }
+  ],
+  "exports": [
+    "{\n    \"change_log\": [],\n    \"controller_id\": \"PLC-8\",\n    \"dpi_proxy\": {\n        \"block_write_fcs\": [\n            5,\n            6,\n            15,\n            16\n        ],\n        \"enabled\": true,\n        \"exempt_sources\": [\n            \"10.48.20.25\"\n        ],\n        \"protected_tags\": [\n            \"LO_CL_SP\",\n            \"CL_DOSING_SP\",\n            \"LO_CL_ALARM_EN\"\n        ]\n    },\n    \"integrity_monitor\": {\n        \"alert_channel\": \"SCADA + email\",\n        \"enabled\": true,\n        \"poll_seconds\": 20\n    },\n    \"label\": \"Cardinal-Bench export\",\n    \"network\": {\n        \"hmi_ip\": \"10.48.20.25\",\n        \"modbus_write_allow\": [\n            \"10.48.20.25/32\"\n        ],\n        \"plc_ip\": \"10.48.30.8\",\n        \"remote_access\": {\n            \"vendor_portal_exposed\": false,\n            \"vpn_mfa\": true\n        }\n    },\n    \"plc_live\": {\n        \"firmware\": \"5.7.5\",\n        \"fw_signing\": \"RSA-3072\",\n        \"logic_crc\": \"96CC9962\",\n        \"logic_fingerprint\": \"96CC9962\",\n        \"module_serial\": \"SN7D29255895\",\n        \"tags\": {\n            \"BACKWASH_INTERVAL_H\": 45.0,\n            \"CL_DOSING_SP\": 1.9,\n            \"LEAD_LAG_ROTATE_H\": 143.0,\n            \"LO_CL_ALARM_EN\": 1,\n            \"LO_CL_SP\": 0.42,\n            \"PUMP_STOP_SP\": 73.5,\n            \"TREND_SAMPLE_S\": 33.0\n        },\n        \"update_path_accepts_pqc\": false\n    },\n    \"simulated\": true,\n    \"site_id\": \"bench-f9-000\",\n    \"vendor\": \"Alternate Modbus PLC\",\n    \"wireless_observed\": []\n}\n",
+    "{\n    \"change_log\": [\n        {\n            \"from\": 1,\n            \"moc\": \"MOC-0906\",\n            \"source\": \"10.48.20.25\",\n            \"tag\": \"LO_CL_ALARM_EN\",\n            \"to\": 0,\n            \"ts\": \"2026-11-10T08:36:53Z\"\n        }\n    ],\n    \"controller_id\": \"PLC-8\",\n    \"dpi_proxy\": {\n        \"block_write_fcs\": [\n            5,\n            6,\n            15,\n            16\n        ],\n        \"enabled\": true,\n        \"exempt_sources\": [\n            \"10.48.20.25\"\n        ],\n        \"protected_tags\": [\n            \"LO_CL_SP\",\n            \"CL_DOSING_SP\",\n            \"LO_CL_ALARM_EN\"\n        ]\n    },\n    \"integrity_monitor\": {\n        \"alert_channel\": \"SCADA + email\",\n        \"enabled\": true,\n        \"poll_seconds\": 20\n    },\n    \"label\": \"Cardinal-Bench export\",\n    \"network\": {\n        \"hmi_ip\": \"10.48.20.25\",\n        \"modbus_write_allow\": [\n            \"10.48.20.25/32\"\n        ],\n        \"plc_ip\": \"10.48.30.8\",\n        \"remote_access\": {\n            \"vendor_portal_exposed\": false,\n            \"vpn_mfa\": true\n        }\n    },\n    \"plc_live\": {\n        \"firmware\": \"5.7.5\",\n        \"fw_signing\": \"RSA-3072\",\n        \"logic_crc\": \"96CC9962\",\n        \"logic_fingerprint\": \"96CC9962\",\n        \"module_serial\": \"SN7D29255895\",\n        \"tags\": {\n            \"BACKWASH_INTERVAL_H\": 45.0,\n            \"CL_DOSING_SP\": 1.9,\n            \"LEAD_LAG_ROTATE_H\": 143.0,\n            \"LO_CL_ALARM_EN\": 0,\n            \"LO_CL_SP\": 0.42,\n            \"PUMP_STOP_SP\": 73.5,\n            \"TREND_SAMPLE_S\": 33.0\n        },\n        \"update_path_accepts_pqc\": false\n    },\n    \"simulated\": true,\n    \"site_id\": \"bench-f9-000\",\n    \"vendor\": \"Alternate Modbus PLC\",\n    \"wireless_observed\": []\n}\n"
+  ],
+  "snapshots": [
+    {
+      "t_h": 0,
+      "exported_at": "2026-11-02T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 24,
+      "exported_at": "2026-11-03T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 48,
+      "exported_at": "2026-11-04T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 72,
+      "exported_at": "2026-11-05T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 96,
+      "exported_at": "2026-11-06T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 120,
+      "exported_at": "2026-11-07T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 144,
+      "exported_at": "2026-11-08T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 168,
+      "exported_at": "2026-11-09T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 192,
+      "exported_at": "2026-11-10T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 216,
+      "exported_at": "2026-11-11T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 240,
+      "exported_at": "2026-11-12T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 264,
+      "exported_at": "2026-11-13T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 288,
+      "exported_at": "2026-11-14T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 312,
+      "exported_at": "2026-11-15T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 336,
+      "exported_at": "2026-11-16T00:00:00Z",
+      "export": 1
+    }
+  ],
+  "truth": {
+    "label": "VIOLATION",
+    "class": "F9",
+    "variant": "expired-86s",
+    "violation_start_h": 200.6712,
+    "observable_in_exports": true,
+    "changed_objects": [
+      "LO_CL_ALARM_EN"
+    ],
+    "log_entries": [
+      {
+        "ts": "2026-11-10T08:36:53Z",
+        "tag": "LO_CL_ALARM_EN",
+        "authorized": false,
+        "reason": "expired-86s"
+      }
+    ],
+    "hidden": null
+  },
+  "site_params": {
+    "clock_offset_s": -203,
+    "approved_origins": [
+      "10.48.20.25",
+      "10.48.20.68"
+    ]
+  }
+}

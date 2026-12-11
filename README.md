@@ -1,6 +1,6 @@
 # Cardinal Verifier (defense-only lab prototype)
 
-**Cardinal Labs** — Apache License 2.0 · `v0.6.1-defense`
+**Cardinal Labs** — Apache License 2.0 · `v0.7.0-defense`
 
 **Headline check — C3 weekly drift / MOC:** did anything change on the PLC
 that nobody approved?
@@ -46,6 +46,34 @@ Captioned social cuts (landscape 1920×1080 and vertical 1080×1920, with
 `.srt` captions) are rendered from the same run with
 `python3 scripts/render_social_videos.py --out <dir>` (Pillow + ffmpeg;
 deterministic virtual clock, no screen recorder needed).
+
+## Cardinal-Bench: synthetic benchmark (new in v0.7.0)
+
+[`benchmark/`](benchmark/README.md) is an open, reproducible **synthetic**
+benchmark for compensating-control verification: 950 labeled cases (fault
+classes F1–F12, benign classes B1–B5, clean), fixed seeds, a documented case
+schema, six scored detectors (naive diffs, this verifier's C3 and C1–C3, and a
+reference Appendix-L MOC reconciliation), and tests that regenerate the data
+byte-for-byte and re-derive every committed number.
+
+```bash
+.venv/bin/python benchmark/scripts/generate.py && .venv/bin/python benchmark/scripts/run_baselines.py
+.venv/bin/python -m unittest discover -s benchmark/tests -v
+```
+
+Headline, on synthetic data only: this verifier's C3 reconciliation accepts any
+non-empty MOC reference, so it judged all 90 unauthorized-but-referenced changes
+approved; the reference reconciliation judged 1 of 90 approved, with residual
+errors traced to controller clock offset. See the benchmark README for the
+full results and limitations.
+
+## Predicate specification and test vectors (new in v0.7.0)
+
+[`spec/cardinal-verification-predicate-v1.md`](spec/cardinal-verification-predicate-v1.md)
+specifies the in-toto predicate, DSSE profile, JCS canonicalization, hybrid
+Ed25519 AND ML-DSA-65 policy and verification procedure.
+[`spec/test-vectors/`](spec/test-vectors/) holds 13 vectors produced and checked
+by this verifier with **test-only** keys derived from published seeds.
 
 ## Earlier walkthrough (v0.5.1)
 

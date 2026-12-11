@@ -1,0 +1,464 @@
+{
+  "schema": "https://github.com/omarh8/Cardinal-Labs/benchmark/schema/case/v1",
+  "bench_version": "1.0.0",
+  "case_id": "F10-000",
+  "seed": 13053996912199596023,
+  "class": "F10",
+  "class_name": "change outside the scope of its MOC record",
+  "t0": "2026-11-02T00:00:00Z",
+  "injected_at_h": 107.6522,
+  "baseline": {
+    "plant": "Cardinal-Bench simulated site",
+    "baseline_id": "MOC-0414",
+    "baseline_version": "1.0",
+    "logic_fingerprint": "D9D68A26",
+    "logic_fingerprint_note": "simulated CRC-like fingerprint; not a cryptographic measure",
+    "firmware": "3.5.15",
+    "fw_signing": "ECDSA-P256",
+    "update_path_accepts_pqc": false,
+    "pqc_target_schemes": [
+      "LMS-SHA256/192",
+      "ML-DSA-87"
+    ],
+    "site_id": "bench-f10-000",
+    "controller_id": "PLC-9",
+    "tags": {
+      "ESD_INTERLOCK_EN": 1,
+      "HI_LEVEL_ALARM_EN": 1,
+      "ALARM_HORN_EN": 1,
+      "HI_LEVEL_SP": 75.9,
+      "LEAD_LAG_ROTATE_H": 69.0,
+      "PUMP_START_SP": 42.1,
+      "PUMP_STOP_SP": 70.5
+    },
+    "safety_relevant_tags": [
+      "ESD_INTERLOCK_EN",
+      "HI_LEVEL_ALARM_EN",
+      "ALARM_HORN_EN",
+      "HI_LEVEL_SP"
+    ],
+    "approved_writers": [
+      "10.11.20.41"
+    ],
+    "approved_wireless": []
+  },
+  "moc_register": [
+    {
+      "id": "MOC-0414",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-10-03T00:00:00Z",
+      "valid_from": "2026-10-03T00:00:00Z",
+      "valid_until": null,
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "ESD_INTERLOCK_EN",
+          "target": {
+            "value": 1
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "HI_LEVEL_ALARM_EN",
+          "target": {
+            "value": 1
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "ALARM_HORN_EN",
+          "target": {
+            "value": 1
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "HI_LEVEL_SP",
+          "target": {
+            "value": 75.9
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "LEAD_LAG_ROTATE_H",
+          "target": {
+            "value": 69.0
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "PUMP_START_SP",
+          "target": {
+            "value": 42.1
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "PUMP_STOP_SP",
+          "target": {
+            "value": 70.5
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "logic",
+          "object_id": "logic_fingerprint",
+          "target": {
+            "digest": "D9D68A26"
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "firmware",
+          "object_id": "firmware",
+          "target": {
+            "version": "3.5.15"
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.11.20.41",
+        "10.11.20.119"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:80408336fdac9ab44134e7ae5039e7d5dae735f78d3f4748cc8dd36adf255361"
+    },
+    {
+      "id": "MOC-0421",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-10-03T00:00:00Z",
+      "valid_from": "2026-10-03T00:00:00Z",
+      "valid_until": "2027-01-01T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "LEAD_LAG_ROTATE_H",
+          "target": {
+            "min": 24.0,
+            "max": 168.0
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "PUMP_START_SP",
+          "target": {
+            "min": 20.0,
+            "max": 50.0
+          }
+        },
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "PUMP_STOP_SP",
+          "target": {
+            "min": 60.0,
+            "max": 90.0
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.11.20.41",
+        "10.11.20.119"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:fb9c84f7ffde7f86629bf65f216782b8f925495c59bd1fc86b6ac4742a4d7a5d"
+    },
+    {
+      "id": "MOC-0423",
+      "kind": "moc",
+      "state": "closed",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-07-13T00:00:00Z",
+      "valid_from": "2026-07-13T00:00:00Z",
+      "valid_until": "2026-07-22T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "ALARM_HORN_EN",
+          "target": {
+            "value": 1
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.11.20.41"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:0e96cb5f03e9a0f84b8e68cbd289123bc77ab8b9813ff95eee9ef939b5505188"
+    },
+    {
+      "id": "MOC-0424",
+      "kind": "moc",
+      "state": "closed",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-08-19T00:00:00Z",
+      "valid_from": "2026-08-19T00:00:00Z",
+      "valid_until": "2026-09-06T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "HI_LEVEL_ALARM_EN",
+          "target": {
+            "value": 1
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.11.20.41"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:f08086c62978c4bda62096aec113fb78b360e984e8655375c1fdedcf734a8da7"
+    },
+    {
+      "id": "MOC-0427",
+      "kind": "moc",
+      "state": "closed",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-06-22T00:00:00Z",
+      "valid_from": "2026-06-22T00:00:00Z",
+      "valid_until": "2026-06-25T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "HI_LEVEL_ALARM_EN",
+          "target": {
+            "value": 1
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.11.20.41"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:3d4c8f4b9f66a4a0b85123f5db60652224e9fffe7911e8c04aa305fda81c39d4"
+    },
+    {
+      "id": "MOC-0433",
+      "kind": "moc",
+      "state": "draft",
+      "approvers": [],
+      "approved_at": null,
+      "valid_from": "2026-11-22T00:00:00Z",
+      "valid_until": "2026-12-12T00:00:00Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "PUMP_START_SP",
+          "target": {
+            "value": 42.1
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.11.20.41"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:b0ffdabb9302330f699b34dcb31b7c580353fb6795989589e6550e7fbeff8a37"
+    },
+    {
+      "id": "MOC-0435",
+      "kind": "moc",
+      "state": "approved",
+      "approvers": [
+        {
+          "role": "process-engineering"
+        },
+        {
+          "role": "operations"
+        }
+      ],
+      "approved_at": "2026-10-28T11:39:08Z",
+      "valid_from": "2026-10-28T11:39:08Z",
+      "valid_until": "2026-11-28T11:39:08Z",
+      "temporary": false,
+      "expires": null,
+      "scope": [
+        {
+          "asset": "PLC-9",
+          "object_type": "tag",
+          "object_id": "HI_LEVEL_SP",
+          "target": {
+            "value": 83.1
+          }
+        }
+      ],
+      "permitted_origins": [
+        "10.11.20.41",
+        "10.11.20.119"
+      ],
+      "post_change_verification_required": false,
+      "digest": "sha256:48ab87d1b52da38fa992e06dcc803e63b0afdfd34377da2eed681b1f3208fbee"
+    }
+  ],
+  "exports": [
+    "{\n  \"change_log\": [],\n  \"controller_id\": \"PLC-9\",\n  \"dpi_proxy\": {\n    \"block_write_fcs\": [\n      5,\n      6,\n      15,\n      16\n    ],\n    \"enabled\": true,\n    \"exempt_sources\": [\n      \"10.11.20.41\"\n    ],\n    \"protected_tags\": [\n      \"ESD_INTERLOCK_EN\",\n      \"HI_LEVEL_ALARM_EN\",\n      \"ALARM_HORN_EN\",\n      \"HI_LEVEL_SP\"\n    ]\n  },\n  \"integrity_monitor\": {\n    \"alert_channel\": \"SCADA + email\",\n    \"enabled\": true,\n    \"poll_seconds\": 30\n  },\n  \"label\": \"Cardinal-Bench export\",\n  \"network\": {\n    \"hmi_ip\": \"10.11.20.41\",\n    \"modbus_write_allow\": [\n      \"10.11.20.41/32\"\n    ],\n    \"plc_ip\": \"10.11.30.42\",\n    \"remote_access\": {\n      \"vendor_portal_exposed\": false,\n      \"vpn_mfa\": true\n    }\n  },\n  \"plc_live\": {\n    \"firmware\": \"3.5.15\",\n    \"fw_signing\": \"ECDSA-P256\",\n    \"logic_crc\": \"D9D68A26\",\n    \"logic_fingerprint\": \"D9D68A26\",\n    \"module_serial\": \"SND8C96B73F9\",\n    \"tags\": {\n      \"ALARM_HORN_EN\": 1,\n      \"ESD_INTERLOCK_EN\": 1,\n      \"HI_LEVEL_ALARM_EN\": 1,\n      \"HI_LEVEL_SP\": 75.9,\n      \"LEAD_LAG_ROTATE_H\": 69.0,\n      \"PUMP_START_SP\": 42.1,\n      \"PUMP_STOP_SP\": 70.5\n    },\n    \"update_path_accepts_pqc\": false\n  },\n  \"simulated\": true,\n  \"site_id\": \"bench-f10-000\",\n  \"vendor\": \"Alternate Modbus PLC\",\n  \"wireless_observed\": []\n}\n",
+    "{\n  \"change_log\": [\n    {\n      \"from\": 75.9,\n      \"moc\": \"MOC-0435\",\n      \"source\": \"10.11.20.41\",\n      \"tag\": \"HI_LEVEL_SP\",\n      \"to\": 61.6,\n      \"ts\": \"2026-11-06T11:35:57Z\"\n    }\n  ],\n  \"controller_id\": \"PLC-9\",\n  \"dpi_proxy\": {\n    \"block_write_fcs\": [\n      5,\n      6,\n      15,\n      16\n    ],\n    \"enabled\": true,\n    \"exempt_sources\": [\n      \"10.11.20.41\"\n    ],\n    \"protected_tags\": [\n      \"ESD_INTERLOCK_EN\",\n      \"HI_LEVEL_ALARM_EN\",\n      \"ALARM_HORN_EN\",\n      \"HI_LEVEL_SP\"\n    ]\n  },\n  \"integrity_monitor\": {\n    \"alert_channel\": \"SCADA + email\",\n    \"enabled\": true,\n    \"poll_seconds\": 30\n  },\n  \"label\": \"Cardinal-Bench export\",\n  \"network\": {\n    \"hmi_ip\": \"10.11.20.41\",\n    \"modbus_write_allow\": [\n      \"10.11.20.41/32\"\n    ],\n    \"plc_ip\": \"10.11.30.42\",\n    \"remote_access\": {\n      \"vendor_portal_exposed\": false,\n      \"vpn_mfa\": true\n    }\n  },\n  \"plc_live\": {\n    \"firmware\": \"3.5.15\",\n    \"fw_signing\": \"ECDSA-P256\",\n    \"logic_crc\": \"D9D68A26\",\n    \"logic_fingerprint\": \"D9D68A26\",\n    \"module_serial\": \"SND8C96B73F9\",\n    \"tags\": {\n      \"ALARM_HORN_EN\": 1,\n      \"ESD_INTERLOCK_EN\": 1,\n      \"HI_LEVEL_ALARM_EN\": 1,\n      \"HI_LEVEL_SP\": 61.6,\n      \"LEAD_LAG_ROTATE_H\": 69.0,\n      \"PUMP_START_SP\": 42.1,\n      \"PUMP_STOP_SP\": 70.5\n    },\n    \"update_path_accepts_pqc\": false\n  },\n  \"simulated\": true,\n  \"site_id\": \"bench-f10-000\",\n  \"vendor\": \"Alternate Modbus PLC\",\n  \"wireless_observed\": []\n}\n"
+  ],
+  "snapshots": [
+    {
+      "t_h": 0,
+      "exported_at": "2026-11-02T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 24,
+      "exported_at": "2026-11-03T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 48,
+      "exported_at": "2026-11-04T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 72,
+      "exported_at": "2026-11-05T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 96,
+      "exported_at": "2026-11-06T00:00:00Z",
+      "export": 0
+    },
+    {
+      "t_h": 120,
+      "exported_at": "2026-11-07T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 144,
+      "exported_at": "2026-11-08T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 168,
+      "exported_at": "2026-11-09T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 192,
+      "exported_at": "2026-11-10T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 216,
+      "exported_at": "2026-11-11T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 240,
+      "exported_at": "2026-11-12T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 264,
+      "exported_at": "2026-11-13T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 288,
+      "exported_at": "2026-11-14T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 312,
+      "exported_at": "2026-11-15T00:00:00Z",
+      "export": 1
+    },
+    {
+      "t_h": 336,
+      "exported_at": "2026-11-16T00:00:00Z",
+      "export": 1
+    }
+  ],
+  "truth": {
+    "label": "VIOLATION",
+    "class": "F10",
+    "variant": "value-safety",
+    "violation_start_h": 107.6522,
+    "observable_in_exports": true,
+    "changed_objects": [
+      "HI_LEVEL_SP"
+    ],
+    "log_entries": [
+      {
+        "ts": "2026-11-06T11:35:57Z",
+        "tag": "HI_LEVEL_SP",
+        "authorized": false,
+        "reason": "out-of-scope-value"
+      }
+    ],
+    "hidden": null
+  },
+  "site_params": {
+    "clock_offset_s": -191,
+    "approved_origins": [
+      "10.11.20.41",
+      "10.11.20.119"
+    ]
+  }
+}

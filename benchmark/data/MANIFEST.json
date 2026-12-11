@@ -1,0 +1,52 @@
+{
+  "schema": "https://github.com/omarh8/Cardinal-Labs/benchmark/schema/case/v1",
+  "bench_version": "1.0.0",
+  "master_seed": 20261210,
+  "cases": 950,
+  "per_class": {
+    "F1": 50,
+    "F2": 50,
+    "F3": 50,
+    "F4": 50,
+    "F5": 50,
+    "F6": 50,
+    "F7": 50,
+    "F8": 50,
+    "F9": 50,
+    "F10": 50,
+    "F11": 50,
+    "F12": 50,
+    "B1": 50,
+    "B2": 50,
+    "B3": 50,
+    "B4": 50,
+    "B5": 50,
+    "CLEAN": 100
+  },
+  "labels": {
+    "VIOLATION": 600,
+    "COMPLIANT": 350
+  },
+  "unobservable_violations": 21,
+  "snapshots_per_case": 15,
+  "snapshot_hours": [
+    0,
+    24,
+    48,
+    72,
+    96,
+    120,
+    144,
+    168,
+    192,
+    216,
+    240,
+    264,
+    288,
+    312,
+    336
+  ],
+  "distinct_exports": 1787,
+  "file": "cardinal-bench-v1.jsonl.gz",
+  "sha256": "83522d0d17a42774780a4ddd686e47763aa17ce9a2daaf621d8bd63fc47f0bdc"
+}
