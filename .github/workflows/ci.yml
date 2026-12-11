@@ -38,6 +38,9 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check -r requirements.txt
 
+      - name: Install report rendering tools (pdftoppm, used by ./run_demo.sh)
+        run: sudo apt-get update -q && sudo apt-get install -y -q poppler-utils
+
       - name: Root tests
         run: python -m unittest discover -s tests -v
 
