@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.6.0-defense — 2026-12-10
+
+### Added
+- **`./demo` — one-command narrated story** (`cardinal_demo.py`) on simulated
+  lab data: golden baseline → a week of changes (one approved via MOC-0042,
+  two unapproved) → C3 detects and reconciles against the MOC log →
+  hybrid-signed (Ed25519 AND ML-DSA-65) in-toto record → three tamper
+  attempts rejected (forged PASS, stripped post-quantum signature, edited
+  input snapshot). Writes `reports/demo/demo_report.html`; exit code 0 only
+  if the story holds.
+- Flags for recording: `--video` (one beat per screen), `--width N`
+  (word-wrap that keeps ANSI colors, for vertical video), `--timeline`
+  (beat timestamps), `--pace`, `--fast`, `--no-color`, `--json`.
+- `scripts/render_social_videos.py` — renders captioned landscape
+  (1920×1080) and vertical (1080×1920) MP4s plus `.srt` captions from the
+  same run on a virtual clock (Pillow + ffmpeg).
+- `docs/demo-story.gif`; unit tests in `tests/test_demo.py` (story data,
+  tamper rejection, end-to-end, color/width/video modes).
+
+### Changed
+- `VERIFIER_VERSION` → `0.6.0-defense`. README leads with `./demo`.
+
+### Unchanged
+- Defense-only, read-only, simulated data; no device sessions or network
+  traffic. Pinned hybrid AND verification, DSSE PAE, JCS, freshness checks.
+
 ## v0.5.1-defense — 2026-12-08
 
 ### Added

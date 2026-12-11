@@ -1,6 +1,6 @@
 # Cardinal Verifier (defense-only lab prototype)
 
-**Cardinal Labs** — Apache License 2.0 · `v0.5.1-defense`
+**Cardinal Labs** — Apache License 2.0 · `v0.6.0-defense`
 
 **Headline check — C3 weekly drift / MOC:** did anything change on the PLC
 that nobody approved?
@@ -18,6 +18,36 @@ monitoring and **process-safety MOC**. This repository does **not** claim
 customers, field deployments, or compliance certification.
 
 > Illustrative lab model. No real operator, device, or network is contacted.
+
+## One-command demo (new in v0.6.0)
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+./demo            # ~40s narrated story: baseline → change → detect → attest → tamper
+./demo --fast     # same story, no pauses
+```
+
+1. **Baseline** — a simulated PLC snapshot matches approved baseline `MOC-0001` (C3 PASS).
+2. **Change** — a simulated week later: one approved setpoint change (`MOC-0042`),
+   plus an unapproved setpoint change and an unapproved logic change (no MOC).
+3. **Detect** — C3 reconciles every drift against the MOC log: 2 unapproved, 1 approved.
+4. **Attest** — the run is sealed as an in-toto v1 record, signed Ed25519 **AND** ML-DSA-65.
+5. **Tamper** — a forged "PASS", a stripped post-quantum signature and an edited
+   input snapshot are all **rejected**.
+
+Writes `reports/demo/demo_report.html`. Exit code is 0 only if the story holds
+(week 0 PASS, week 1 C3 FAIL, 3/3 tamper attempts rejected). Flags: `--width N`
+(narrow terminals), `--video` (one beat per screen), `--timeline t.json`
+(beat timestamps), `--no-color`, `--json`. Tests: `python3 -m unittest discover -s tests`.
+
+![Narrated demo (~48s)](docs/demo-story.gif)
+
+Captioned social cuts (landscape 1920×1080 and vertical 1080×1920, with
+`.srt` captions) are rendered from the same run with
+`python3 scripts/render_social_videos.py --out <dir>` (Pillow + ffmpeg;
+deterministic virtual clock, no screen recorder needed).
+
+## Earlier walkthrough (v0.5.1)
 
 ![Demo walkthrough (~40s)](docs/demo-walkthrough.gif)
 
@@ -105,6 +135,7 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 | Path | Contents |
 |------|----------|
 | Console | **C3 weekly drift/MOC report first**, then C2/C1/C4 |
+| `reports/demo/demo_report.html` | `./demo` story report: drifts vs MOC, checks, hybrid signatures, tamper tests |
 | `reports/verification_report.{html,pdf,png}` | C3-led report + matrix + hybrid attestation section |
 | `reports/fleet/fleet_summary.*` | Multi-site summary (definitive PASS/FAIL coverage) |
 | `reports/attestations/*.intoto.json` | in-toto v1, Ed25519 + ML-DSA-65 |
@@ -113,6 +144,7 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 
 - [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) — short operator-facing walkthrough (C3 first)
 - [docs/sample-weekly-drift-report.pdf](docs/sample-weekly-drift-report.pdf) — sample weekly C3 report (Site B)
+- [docs/demo-story.gif](docs/demo-story.gif) — `./demo` narrated story (baseline → change → detect → attest → tamper)
 - [docs/demo-walkthrough.gif](docs/demo-walkthrough.gif) — terminal walkthrough (~40s; [mp4](docs/demo-walkthrough.mp4))
 - [CHANGELOG.md](CHANGELOG.md)
 - [SECURITY.md](SECURITY.md) — report issues to **omar@cardinallab.io**

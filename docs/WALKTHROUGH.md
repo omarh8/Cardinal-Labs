@@ -2,6 +2,13 @@
 
 Defense-only, read-only lab prototype. Simulated water plant. No real devices.
 
+## 0. Fastest path: `./demo`
+
+`./demo` tells the whole story in ~40 seconds on simulated data: baseline
+PASS → one approved and two unapproved changes → C3 FAIL with MOC
+reconciliation → hybrid-signed record → forged PASS, stripped ML-DSA-65
+signature and edited input all rejected. See [demo-story.gif](demo-story.gif).
+
 ## 1. The weekly question (C3)
 
 Plant managers already ask: **did anything change that nobody approved?**

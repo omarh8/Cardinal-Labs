@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# One-command narrated demo (defense-only, read-only, simulated data).
+# Extra default flags can be supplied via CARDINAL_DEMO_OPTS (used by video tapes).
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ -x .venv/bin/python ]]; then PY=.venv/bin/python; else PY=python3; fi
+export PYTHONUNBUFFERED=1
+# shellcheck disable=SC2086
+exec "$PY" cardinal_demo.py ${CARDINAL_DEMO_OPTS:-} "$@"
