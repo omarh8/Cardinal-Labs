@@ -69,6 +69,80 @@ certification.
 
 ---
 
+## Technology moat
+
+The long-term moat Cardinal Labs is building is the combination of an owned,
+full-stack, **defense-only** cybersecurity foundation model and
+**deterministic, read-only verification** whose verdicts anyone can recheck,
+with each layer reinforcing the others. As AI makes finding and exploiting
+weaknesses cheaper and more automated, and as security features become easy
+to copy, the scarce asset is **trust that a defense actually holds**.
+Cardinal's answer is to make that trust checkable: evidence a third party can
+verify, rather than a vendor's word.
+
+The model **proposes**; the verifier **decides**.
+
+| Mechanism | How the design carries it |
+|---|---|
+| **From obscurity to verifiable state** | If defenses can no longer rely on attackers not finding a weakness, what stays checkable is the state of the defended system: whether approved logic, setpoints, permissions and controls still hold. The verifier decides such questions from read-only exports (C1–C4, reconciled against the MOC register) and never touches the running system. |
+| **Verified compensating controls** | Where a patch cannot be applied without disrupting essential services, evidence that a compensating control holds in a specific deployed configuration becomes the substitute. |
+| **Trust as checkable evidence** | Each run is sealed as a hybrid **Ed25519 + ML-DSA-65** attestation that a third party can verify offline with the open verifier. The signature binds the input digests, the verdicts and the verifier version and, for model-assisted runs, the model version. Over time, repeated runs build a verifiable evidence history. |
+| **Continuous checking, gated by the verifier** | Against constant automated attack, checking must also run repeatedly and automatically. The model may propose many claims, but only claims the verifier confirms can reach a signed report, so throughput does not trade against the correctness of reported findings. The read-only boundary keeps every output a finding for a human to act on. |
+| **A defensive training signal** | The intended reward comes from defensive checks of state (`+1` verified, `-1` refuted, `0` unverifiable), not from generating attacks. Because the same code gates reports and supplies rewards, the model's skill is tied to checks an outside party can rerun. |
+| **A dedicated model** | A model trained from scratch on a shared security representation, with deterministic verifiers as its reward oracle, and OT/ICS as the first and hardest domain. |
+| **Coverage of every weakness** | A defender must cover every weakness, so coverage depends on systematic, extensible checks: check catalogs, read-only vendor adapters that map each vendor's exports into one representation, and a library of de-identified drift patterns. |
+
+**Honest limits.** This is a design, not a result. Only the OT/ICS verifier
+(`v0.7.1-defense`), the hybrid attestation format and the scoping exist. The
+model, the reward interface, the synthetic data factories, the vendor
+adapters, the drift library and the verifiers for other domains are not
+built. The verifier has run on simulated data only.
+
+### How this compares
+
+- **Dedicated frontier cybersecurity models.** OpenAI's **GPT-6 Cyber** and
+  Google's **Gemini Titanium** (announced December 16, 2026) are dedicated
+  cybersecurity models trained separately from general models. Their
+  published scope spans tasks such as vulnerability discovery, and for
+  Titanium also patching and security operations; Titanium is available to
+  approved partners. Cardinal shares the premise of specialization but
+  differs in objective and acceptance rule: defense-only, read-only
+  verification across six domains, and a model output is a finding only if a
+  deterministic verifier confirms it. Cardinal has not been evaluated against
+  either model or on their benchmarks.
+- **Frontier AI security evaluation labs.** **Irregular** evaluates other
+  organizations' frontier models. Its defensive evaluation (December 17,
+  2026) scored each attempt with "code that checks the security outcome
+  directly" and reported that no model passed more than 32% of its gateway
+  hardening attempts and the best model solved 47% of its vulnerability
+  remediation attempts. Cardinal shares that commitment to scoring defensive
+  outcomes with code, but differs in purpose: an evaluation harness scores a
+  model inside a constructed environment, while this verifier decides whether
+  a specific claim about a specific system's exported state holds and seals
+  the verdict. Cardinal is building its own model rather than evaluating
+  other organizations' models. Irregular's results are Irregular's, not
+  Cardinal's.
+
+Naming these organizations does not imply any relationship with Cardinal
+Labs.
+
+### Open and proprietary boundary
+
+| Open source (Apache-2.0) | Proprietary (not in this repository) |
+|---|---|
+| Deterministic verifier | Model weights and training pipeline |
+| Check definitions | Synthetic data factories |
+| Ed25519 + ML-DSA-65 cryptographic attestation format | Vendor adapters, drift library, fleet management, reporting, customer data |
+
+### Where engineers can run it
+
+The open verifier is meant to run where security and OT/ICS engineers already
+work: the **command line** (the CLI in this repository), **GitHub Actions and
+CI** pipelines, **Slack** workflows, and **hacker and security communities**.
+Any such use stays defense-only and read-only, on sanitized or synthetic
+inputs. Today this repository ships the command-line verifier; the GitHub
+Action and Slack integrations are planned, not shipped.
+
 ## Cardinal Verifier (defense-only lab prototype)
 
 **Headline check — C3 weekly drift / MOC:** did anything change on the PLC
