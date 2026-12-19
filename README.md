@@ -44,11 +44,11 @@ It is the piece of the plan that exists today, and it is meant to serve as:
 |---|---|
 | OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.7.1-defense`) |
 | Cardinal-Bench synthetic benchmark | **Implemented** (see limits below) |
-| `+1` / `-1` / `0` reward interface | **Design only.** The verifier today reports PASS, FAIL and reconciliation reasons; no training loop consumes it |
+| `+1` / `-1` / `0` reward interface | **Implemented** as the RLVR reward environment in [`rlvr/`](rlvr/README.md), backed by the shipped verifier; includes a CPU loop smoke test and a GPU-ready GRPO training and ablation harness |
 | Cybersecurity foundation model | **In design and development. Not yet trained.** No weights, checkpoints or model results exist or are claimed |
 | Verifiers for enterprise, cloud, identity, SOC/RCA and AI/code security | **Planned.** None are implemented |
 
-This repository contains **no model code and no training code**. Nothing here
+This repository contains **no trained model, no weights and no model results**; `rlvr/` ships open harness code only. Nothing here
 claims customers, field deployments, partnerships or compliance
 certification.
 
@@ -93,8 +93,9 @@ The model **proposes**; the verifier **decides**.
 | **Coverage of every weakness** | A defender must cover every weakness, so coverage depends on systematic, extensible checks: check catalogs, read-only vendor adapters that map each vendor's exports into one representation, and a library of de-identified drift patterns. |
 
 **Honest limits.** This is a design, not a result. Only the OT/ICS verifier
-(`v0.7.1-defense`), the hybrid attestation format and the scoping exist. The
-model, the reward interface, the synthetic data factories, the vendor
+(`v0.7.1-defense`), the hybrid attestation format, the RLVR reward
+environment and harness (`rlvr/`) and the scoping exist. The
+model, the synthetic data factories, the vendor
 adapters, the drift library and the verifiers for other domains are not
 built. The verifier has run on simulated data only.
 
@@ -131,6 +132,7 @@ Labs.
 | Open source (Apache-2.0) | Proprietary (not in this repository) |
 |---|---|
 | Deterministic verifier | Model weights and training pipeline |
+| RLVR reward environment and training/ablation harness (`rlvr/`) | Trained RLVR/SFT weights, checkpoints, training runs and model evaluations |
 | Check definitions | Synthetic data factories |
 | Ed25519 + ML-DSA-65 cryptographic attestation format | Vendor adapters, drift library, fleet management, reporting, customer data |
 
@@ -268,6 +270,31 @@ only so the v0.7.0 benchmark rows stay reproducible; `run_checks` does not use
 it. Results for the fixed verifier are in
 `benchmark/results/results-v1-verifier-0.7.1.{json,md}`, next to the unchanged
 v0.7.0 files.
+
+## RLVR reward environment and training harness (`rlvr/`)
+
+[`rlvr/`](rlvr/README.md) wires the shipped verifier into a deterministic
+reward for reinforcement learning with verifiable rewards. A model reads an
+episode's exported state, golden baseline and MOC register and answers with a
+structured claim (`PASS`, `FAIL` with the failing checks, or the abstention
+`INSUFFICIENT_EVIDENCE`). The environment runs `verify.run_checks` and returns
+`+1` (verified verdict and grounded evidence), `-1` (refuted, hallucinated
+evidence or invalid format) or `0` (abstention), with a diagnostic breakdown.
+
+```bash
+python3 -m rlvr.smoke_train          # CPU smoke test of the reward loop (seconds)
+python3 -m unittest discover -s tests -v
+```
+
+The CPU smoke test trains a tiny tabular policy to verify that episodes,
+parsing, rewards, policy updates and held-out evaluation work end to end. It
+is **CPU loop verification, not a trained language model**. GPU training of an
+open-weight 7B–8B model uses `rlvr/train_grpo.py` (TRL GRPO) and
+`rlvr/eval_ablation.py` (base vs SFT vs RLVR), with GPU dependencies kept in
+`rlvr/requirements-gpu.txt`. **The public repository ships the harness, not
+trained weights**: no RLVR or SFT training run, checkpoint or model
+evaluation is included or claimed. Generated episodes are synthetic
+Cardinal-Bench cases.
 
 ## Predicate specification and test vectors (new in v0.7.0)
 

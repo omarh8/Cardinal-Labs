@@ -44,3 +44,8 @@ reports/**/pdf_error.txt
 
 # Local git / packaging leftovers
 *.zip
+
+# RLVR training outputs, checkpoints and generated predictions (never commit weights)
+runs/
+preds/
+checkpoints/

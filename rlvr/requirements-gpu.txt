@@ -1,0 +1,11 @@
+# GPU-only dependencies for rlvr/train_grpo.py and model generation in
+# rlvr/eval_ablation.py. NOT installed by CI and NOT part of the core
+# requirements.txt. Install on a CUDA GPU machine, e.g.:
+#   python3 -m venv .venv-gpu && . .venv-gpu/bin/activate
+#   pip install -r rlvr/requirements-gpu.txt
+torch>=2.4
+transformers>=4.51
+trl>=0.17
+peft>=0.13
+accelerate>=1.0
+datasets>=3.0
