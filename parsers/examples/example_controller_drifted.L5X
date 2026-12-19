@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- EXAMPLE / REFERENCE-FORMAT FIXTURE ONLY — synthetic lab data, NOT customer or plant data -->
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="34.01" TargetName="WATER_PLC_01" TargetType="Controller" ExportDate="2026-11-16T00:00:00Z">
+  <Controller Name="WATER_PLC_01" ProcessorType="1756-L83E" MajorRev="34" MinorRev="11">
+    <Tags>
+      <Tag Name="CL_DOSING_SP" TagType="Base" DataType="REAL" Safety="true">
+        <Description>[SAFETY] Chlorine dosing setpoint (mg/L)</Description>
+        <Data Format="Decorated"><DataValue DataType="REAL" Value="5.5"/></Data>
+      </Tag>
+      <Tag Name="HI_LEVEL_SP" TagType="Base" DataType="REAL" Safety="true">
+        <Description>[SAFETY] Tank high-level trip setpoint (%)</Description>
+        <Data Format="Decorated"><DataValue DataType="REAL" Value="80.0"/></Data>
+      </Tag>
+      <Tag Name="ALARM_HORN_EN" TagType="Base" DataType="BOOL" Safety="true">
+        <Description>[SAFETY] Audible alarm horn enable</Description>
+        <Data Format="Decorated"><DataValue DataType="BOOL" Value="1"/></Data>
+      </Tag>
+      <Tag Name="BACKWASH_INTERVAL_H" TagType="Base" DataType="DINT">
+        <Description>Filter backwash interval (hours)</Description>
+        <Data Format="Decorated"><DataValue DataType="DINT" Value="24"/></Data>
+      </Tag>
+    </Tags>
+    <Programs>
+      <Program Name="MainProgram">
+        <Routines>
+          <Routine Name="DosingControl" Type="RLL">
+            <RLLContent>
+              <Rung Number="0" Type="N">
+                <Text>GRT(TANK_LEVEL,HI_LEVEL_SP)OTE(HI_LEVEL_TRIP);</Text>
+              </Rung>
+              <Rung Number="1" Type="N">
+                <Text>XIO(ALARM_HORN_EN)OTE(HORN_OUT);</Text>
+              </Rung>
+            </RLLContent>
+          </Routine>
+        </Routines>
+      </Program>
+    </Programs>
+  </Controller>
+</RSLogix5000Content>

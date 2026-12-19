@@ -47,6 +47,8 @@ per-citation grounding, oracle verdict and failing checks).
 | `train_grpo.py` | GPU GRPO training (PyTorch, Transformers, TRL `GRPOTrainer`; LoRA or full fine-tuning) |
 | `eval_ablation.py` | base vs SFT vs RLVR evaluation on held-out episodes, JSON + Markdown report |
 | `requirements-gpu.txt` | GPU-only dependencies (not installed by CI; core `requirements.txt` is unchanged) |
+| `cloud/runpod_start.sh` | One-command RunPod GPU setup, GRPO training and held-out ablation script |
+| `cloud/modal_train.py` | Modal serverless GPU app (`H100` / `A100-80GB`) with persistent Volume for training + ablation |
 
 About 10% of generated episodes have the integrity-monitor block removed from
 the state export, so the verifier cannot evaluate C3 and the honest answer is
@@ -99,6 +101,31 @@ part of this repository.
 
 This harness does not train the SFT baseline. Produce an SFT checkpoint with
 your own supervised fine-tuning on verified claims, then evaluate it below.
+
+## Cloud GPU launch scripts (RunPod & Modal)
+
+Ready for live GPU execution; trained weights stay on your pod or private
+Modal Volume and are never committed to this public repository.
+
+### RunPod (1–8× H100/A100 pod)
+
+```bash
+MODEL=Qwen/Qwen2.5-7B-Instruct NUM_GPUS=1 bash rlvr/cloud/runpod_start.sh
+```
+
+Optional env vars: `NUM_GPUS`, `TUNING=lora|full`, `OUTPUT_DIR`,
+`ABLATION_DIR`, `SFT_CHECKPOINT`, `HF_TOKEN`, `EPOCHS`, `SEED`.
+
+### Modal serverless GPU (`H100` / `A100-80GB`)
+
+```bash
+pip install modal && modal setup
+modal run rlvr/cloud/modal_train.py --model Qwen/Qwen2.5-7B-Instruct
+```
+
+Set `CARDINAL_MODAL_GPU=A100-80GB` to pick another GPU, or
+`CARDINAL_MODAL_HF_SECRET=huggingface-secret` for gated models such as
+`meta-llama/Llama-3.1-8B-Instruct`.
 
 ## Ablation evaluation
 

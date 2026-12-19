@@ -1,0 +1,164 @@
+"""Shared helpers for read-only industrial export format parsers.
+
+Defense-only, read-only, standard-library only. All XML parsing rejects
+DOCTYPE and ENTITY declarations before parsing to prevent XXE and entity
+expansion attacks.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+MAX_XML_BYTES = 20 * 1024 * 1024  # 20 MiB safety cap
+_FORBIDDEN_XML = re.compile(rb"<!\s*(DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
+class ParseError(ValueError):
+    """Raised when an industrial export file is malformed or unsafe to parse."""
+
+
+def safe_parse_xml(source: str | bytes | Path) -> ET.Element:
+    """Parse XML from a path, str, or bytes while rejecting DOCTYPE/ENTITY."""
+    if isinstance(source, Path):
+        raw = source.read_bytes()
+    elif isinstance(source, str):
+        raw = source.encode("utf-8")
+    elif isinstance(source, bytes):
+        raw = source
+    else:
+        raise ParseError(f"unsupported XML input type: {type(source).__name__}")
+    if len(raw) > MAX_XML_BYTES:
+        raise ParseError(f"XML input exceeds {MAX_XML_BYTES} bytes")
+    if _FORBIDDEN_XML.search(raw):
+        raise ParseError("XML containing DOCTYPE or ENTITY declarations is rejected")
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise ParseError(f"malformed XML: {exc}") from None
+
+
+def local_name(tag: str) -> str:
+    """Strip XML namespace prefix '{uri}local' -> 'local'."""
+    if "}" in tag:
+        return tag.split("}", 1)[1]
+    return tag
+
+
+def compute_fingerprint(parts: list[str]) -> str:
+    """Deterministic 8-hex-char uppercase SHA-256 prefix for logic/config fingerprinting."""
+    h = hashlib.sha256()
+    for part in parts:
+        h.update(part.encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()[:8].upper()
+
+
+def parse_scalar(raw: str | int | float | bool):
+    """Parse a scalar tag value into int, float, or str (keeping booleans as 1/0 if numeric)."""
+    if isinstance(raw, bool):
+        return int(raw)
+    if isinstance(raw, (int, float)):
+        return raw
+    s = str(raw).strip()
+    low = s.lower()
+    if low == "true":
+        return 1
+    if low == "false":
+        return 0
+    try:
+        if "." not in s and "e" not in low:
+            return int(s)
+        val = float(s)
+        return int(val) if val.is_integer() and "." not in s else val
+    except ValueError:
+        return s
+
+
+def build_canonical_baseline(
+    *,
+    controller_id: str,
+    site_id: str,
+    plant: str,
+    logic_fingerprint: str,
+    firmware: str,
+    tags: dict,
+    safety_relevant_tags: list[str] | None = None,
+    baseline_id: str = "BASELINE-EXPORT",
+    fw_signing: str = "ECDSA-P256",
+    update_path_accepts_pqc: bool = False,
+) -> dict:
+    """Build a Cardinal Verifier golden baseline dict from parsed export fields."""
+    safety = list(safety_relevant_tags) if safety_relevant_tags is not None else sorted(tags)
+    return {
+        "plant": plant,
+        "site_id": site_id,
+        "controller_id": controller_id,
+        "baseline_id": baseline_id,
+        "baseline_version": "1.0",
+        "logic_fingerprint": logic_fingerprint,
+        "firmware": firmware,
+        "fw_signing": fw_signing,
+        "update_path_accepts_pqc": update_path_accepts_pqc,
+        "pqc_target_schemes": ["LMS-SHA256/192", "ML-DSA-65"],
+        "safety_relevant_tags": safety,
+        "tags": dict(tags),
+    }
+
+
+def build_canonical_state(
+    *,
+    controller_id: str,
+    site_id: str,
+    vendor: str,
+    label: str,
+    logic_fingerprint: str,
+    firmware: str,
+    tags: dict,
+    safety_relevant_tags: list[str] | None = None,
+    exported_at: str | None = None,
+    hmi_ip: str = "10.10.20.5",
+    plc_ip: str = "10.10.30.10",
+    modbus_write_allow: list[str] | None = None,
+    fw_signing: str = "ECDSA-P256",
+    update_path_accepts_pqc: bool = False,
+    change_log: list[dict] | None = None,
+) -> dict:
+    """Build a Cardinal Verifier controller state export dict from parsed fields."""
+    safety = list(safety_relevant_tags) if safety_relevant_tags is not None else sorted(tags)
+    state = {
+        "label": label,
+        "simulated": True,
+        "site_id": site_id,
+        "controller_id": controller_id,
+        "vendor": vendor,
+        "network": {
+            "hmi_ip": hmi_ip,
+            "plc_ip": plc_ip,
+            "modbus_write_allow": list(modbus_write_allow) if modbus_write_allow is not None else [f"{hmi_ip}/32"],
+        },
+        "dpi_proxy": {
+            "enabled": True,
+            "block_write_fcs": [5, 6, 15, 16],
+            "protected_tags": safety,
+            "exempt_sources": [hmi_ip],
+        },
+        "integrity_monitor": {
+            "enabled": True,
+            "poll_seconds": 30,
+            "alert_channel": "SCADA + syslog",
+        },
+        "plc_live": {
+            "logic_fingerprint": logic_fingerprint,
+            "logic_crc": logic_fingerprint,
+            "firmware": firmware,
+            "fw_signing": fw_signing,
+            "update_path_accepts_pqc": update_path_accepts_pqc,
+            "tags": dict(tags),
+        },
+        "change_log": list(change_log) if change_log is not None else [],
+    }
+    if exported_at:
+        state["exported_at"] = exported_at
+    return state

@@ -290,11 +290,56 @@ The CPU smoke test trains a tiny tabular policy to verify that episodes,
 parsing, rewards, policy updates and held-out evaluation work end to end. It
 is **CPU loop verification, not a trained language model**. GPU training of an
 open-weight 7B–8B model uses `rlvr/train_grpo.py` (TRL GRPO) and
-`rlvr/eval_ablation.py` (base vs SFT vs RLVR), with GPU dependencies kept in
-`rlvr/requirements-gpu.txt`. **The public repository ships the harness, not
+`rlvr/eval_ablation.py` (base vs SFT vs RLVR), with ready-to-run cloud scripts
+in `rlvr/cloud/runpod_start.sh` (RunPod) and `rlvr/cloud/modal_train.py` (Modal)
+and GPU dependencies kept in `rlvr/requirements-gpu.txt`. **The public repository ships the harness, not
 trained weights**: no RLVR or SFT training run, checkpoint or model
 evaluation is included or claimed. Generated episodes are synthetic
 Cardinal-Bench cases.
+
+## Adversarial benchmark (`benchmark/adversarial_eval.py`)
+
+On Cardinal-Bench v1 (85,500 synthetic snapshots), the shipped C3 check and the
+Appendix L reference predicate (`reference_c7.py`) agreed on every snapshot.
+`benchmark/adversarial_eval.py` adds 24 independently crafted synthetic OT/ICS
+cases targeting failure modes that `verify.py` + `moc.py` enforce and
+`reference_c7.py` omits or mishandles (tampered post-seal MOC digests, missing
+approvers, retroactive approvals, `moc` citing an RIK record, truthy
+non-boolean targets, unlogged rollbacks to an earlier approved value, mixed
+timezone-offset sorting, malformed timestamps, C1/C2 cross-control gaps, and
+partial-export abstention):
+
+```bash
+python3 benchmark/adversarial_eval.py
+```
+
+- **C3+MOC apples-to-apples (13 cases):** `verify.py` C3 scores **13/13** vs.
+  `reference_c7.py` **2/13** (9 false `PASS`, 2 unhandled `ValueError` crashes).
+- **All 24 cases (including C1/C2, compliant controls, shared limits, abstention):**
+  `verify.py` Full + RLVR Oracle scores **22/24** vs. `reference_c7.py` **4/24**.
+- **Calibration & honest limits:** both score **2/2** on compliant controls
+  (0% false positives) and both miss **2/2** known shared limits (a change 90 s
+  past window expiry inside the default 600 s clock tolerance, and an
+  unobservable hidden firmware spoof).
+
+## Open-standard industrial export parsers (`parsers/`)
+
+Stdlib-only, strictly read-only parsers map three standard industrial export
+formats into Cardinal's canonical verification schema so `verify.py` runs on
+non-simulator formats (XXE / `DOCTYPE` / `ENTITY` declarations are rejected):
+
+- **Rockwell Studio 5000 L5X XML** (`parsers/l5x.py`)
+- **PLCopen IEC 61131-10 XML** (`parsers/plcopen.py`)
+- **SCADA / ICS historian telemetry CSV** (`parsers/scada_csv.py`, wide and long layouts)
+
+```bash
+python3 -m parsers.verify_export --format l5x \
+    --baseline parsers/examples/example_controller_baseline.L5X \
+    --state parsers/examples/example_controller_drifted.L5X
+```
+
+Files under `parsers/examples/` are small, synthetic **example / reference-format
+fixtures** only — never real customer or plant data.
 
 ## Predicate specification and test vectors (new in v0.7.0)
 

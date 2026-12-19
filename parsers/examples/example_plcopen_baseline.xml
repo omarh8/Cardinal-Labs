@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- EXAMPLE / REFERENCE-FORMAT FIXTURE ONLY — synthetic lab data, NOT customer or plant data -->
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <fileHeader companyName="Reference IEC Lab" productName="IEC61131-Sim" productVersion="4.1.2" creationDateTime="2026-11-01T00:00:00Z"/>
+  <contentHeader name="SUB_PLC_02" modificationDateTime="2026-11-16T00:00:00Z"/>
+  <types>
+    <pous>
+      <pou name="OvercurrentGuard" pouType="program">
+        <body>
+          <ST>
+            <xhtml xmlns="http://www.w3.org/1999/xhtml">IF BUS_CURRENT &gt; TRIP_LIMIT_A THEN BREAKER_TRIP := TRUE; END_IF;</xhtml>
+          </ST>
+        </body>
+      </pou>
+    </pous>
+  </types>
+  <instances>
+    <configurations>
+      <configuration name="Config1">
+        <resource name="Res1">
+          <globalVars>
+            <variable name="TRIP_LIMIT_A">
+              <type><REAL/></type>
+              <initialValue><simpleValue value="450.0"/></initialValue>
+              <documentation><xhtml xmlns="http://www.w3.org/1999/xhtml">[SAFETY] Overcurrent trip threshold (A)</xhtml></documentation>
+            </variable>
+            <variable name="BREAKER_LOCKOUT_EN">
+              <type><BOOL/></type>
+              <initialValue><simpleValue value="true"/></initialValue>
+              <documentation><xhtml xmlns="http://www.w3.org/1999/xhtml">[SAFETY] Breaker lockout enable</xhtml></documentation>
+            </variable>
+            <variable name="TELEMETRY_PERIOD_S">
+              <type><INT/></type>
+              <initialValue><simpleValue value="10"/></initialValue>
+            </variable>
+          </globalVars>
+        </resource>
+      </configuration>
+    </configurations>
+  </instances>
+</project>
