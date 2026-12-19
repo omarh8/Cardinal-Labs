@@ -127,6 +127,33 @@ built. The verifier has run on simulated data only.
 Naming these organizations does not imply any relationship with Cardinal
 Labs.
 
+### Why not a frontier cyber API?
+
+Google's **Gemini Titanium** (December 2026) and OpenAI's **GPT-6 Cyber**
+(November 2026) are frontier cybersecurity models offered as gated,
+cloud-hosted APIs. Titanium is priced at $6 per million input tokens and $30
+per million output tokens and is available to approved partners through
+Google's Fairwind Beacon tier; GPT-6 Cyber is rated Critical and offered
+through OpenAI's Daybreak Red tier. Cardinal does not compete with them on
+general-purpose vulnerability hunting, and does not compete with platform
+vendors such as Palo Alto Networks, CrowdStrike, Fortinet, Zscaler,
+SentinelOne, Claroty or Wiz on alert dashboards and agent visibility. Its
+positioning rests on three structural differences:
+
+| Pillar | Frontier cyber APIs and platforms built on them | Cardinal's design |
+|---|---|---|
+| **1. Sovereign, air-gapped deployment** | Closed, gated, cloud-hosted services. Operators that cannot send live controller logic, OT configurations or operational state to a third-party cloud cannot use them there. | The open verifier and parsers run locally from the command line today. An owned, compact 8B model paired with the verifier is **designed** to run completely on premises, including air-gapped sites. The 8B weights and an air-gapped deployment package are **in development, not shipped**. |
+| **2. Deterministic, read-only proof with trained abstention** | Probabilistic model output, oriented toward finding and validating vulnerabilities. | The verifier decides questions about exported state from explicit predicates, never writes to or commands the monitored system, and seals each run as a hybrid Ed25519 + ML-DSA-65 attestation a third party can verify offline. The model is meant to be trained with verifiable rewards (`+1` / `-1` / `0`) so that it abstains when evidence is missing, and only verifier-confirmed claims reach a signed report. The verifier and reward environment are **shipped**; the abstention-trained model is **not trained**. |
+| **3. Zero-token pre-filtering and owned weights** | Usage is billed per token (Titanium: $6 input / $30 output per million), which is costly for continuous checks over large volumes of security telemetry. | `verify.py` and the L5X, PLCopen and SCADA CSV parsers are **designed** to settle most routine checks at zero tokens before any model inference, with owned weights for the slice that needs reasoning. The share filtered is a design target, not a measured production result. |
+
+**Shipped today:** the OT/ICS verifier (`v0.7.1-defense`), the hybrid
+attestation format, the industrial export parsers, Cardinal-Bench and the
+adversarial benchmark, and the RLVR reward environment and harness.
+**In development:** the owned 8B weights and an air-gapped deployment
+package. This comparison is positioning, not a benchmark result: Cardinal has
+not been evaluated against Gemini Titanium, GPT-6 Cyber or any platform
+vendor's product. The open/proprietary split below is unchanged.
+
 ### Open and proprietary boundary
 
 | Open source (Apache-2.0) | Proprietary (not in this repository) |
