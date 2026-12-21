@@ -471,6 +471,10 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 
 ## Docs
 
+- [docs/SYSTEMS_ARCHITECTURE.md](docs/SYSTEMS_ARCHITECTURE.md) — TCB LOC breakdown (`1,660` code LOC), DSSE/Merkle byte layouts, failure modes, and measured benchmarks (`33.37 µs` p50 single-PLC `C1–C4`, `38,705.8 PLCs/sec` at `N=10,000`)
+- [merkle_log.py](merkle_log.py) — RFC 6962 SHA-256 Merkle attestation log (`0x00`/`0x01` domain-separated, `448 B` inclusion proof & `12.40 µs` p50 verify at `N=10,000`)
+- [benchmark/systems_bench.py](benchmark/systems_bench.py) — reproducible latency, fleet scaling, parser MB/s, and Ed25519/ML-DSA-65 crypto budget profiler ([results](benchmark/systems_bench_results.json))
+- [tests/test_determinism_fuzz.py](tests/test_determinism_fuzz.py) & [spec/canonical_vectors.json](spec/canonical_vectors.json) — golden RFC 8785 JCS / DSSE PAE vectors, 200-case key-order invariance fuzzing, 1-bit tamper soundness, XXE hardening, and zero-network guard (`113/113` tests passing)
 - [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) — short operator-facing walkthrough (C3 first)
 - [docs/sample-weekly-drift-report.pdf](docs/sample-weekly-drift-report.pdf) — sample weekly C3 report (Site B)
 - [docs/demo-story.gif](docs/demo-story.gif) — `./demo` narrated story (baseline → change → detect → attest → tamper)

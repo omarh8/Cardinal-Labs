@@ -1,0 +1,125 @@
+{
+  "schema": "cardinal-canonical-vectors-v1",
+  "standards": [
+    "RFC 8785 (JCS)",
+    "DSSEv1 PAE"
+  ],
+  "jcs_vectors": [
+    {
+      "id": "nested_key_permutation",
+      "description": "Nested object keys sorted lexicographically by UTF-16 code unit order",
+      "input": {
+        "z": 1,
+        "a": {
+          "d": true,
+          "b": null,
+          "c": [
+            3,
+            2,
+            1
+          ]
+        },
+        "m": "ok"
+      },
+      "expected_jcs_utf8": "{\"a\":{\"b\":null,\"c\":[3,2,1],\"d\":true},\"m\":\"ok\",\"z\":1}",
+      "expected_jcs_hex": "7b2261223a7b2262223a6e756c6c2c2263223a5b332c322c315d2c2264223a747275657d2c226d223a226f6b222c227a223a317d",
+      "expected_sha256": "2ff03f0403885b6ff9534792e723dd19eace9288523d5d710561dd67e53103d9"
+    },
+    {
+      "id": "negative_zero_normalization",
+      "description": "IEEE 754 negative zero (-0.0) canonicalizes to 0 per RFC 8785 §3.2.2.3",
+      "input": {
+        "neg_zero": -0.0,
+        "pos_zero": 0.0,
+        "int_zero": 0
+      },
+      "expected_jcs_utf8": "{\"int_zero\":0,\"neg_zero\":0,\"pos_zero\":0}",
+      "expected_jcs_hex": "7b22696e745f7a65726f223a302c226e65675f7a65726f223a302c22706f735f7a65726f223a307d",
+      "expected_sha256": "1b29b5973c10e8c6210281563c5c6e5067f0a615d10d8b59a18cdf6757a2fb5d"
+    },
+    {
+      "id": "float_scientific_boundaries",
+      "description": "ES6/RFC 8785 shortest round-trip float formatting at exponent boundaries",
+      "input": {
+        "tiny_sci": 1e-07,
+        "fixed_low": 1e-06,
+        "fixed_high": 1e+20,
+        "big_sci": 1e+21,
+        "setpoint": 85.5,
+        "whole_float": 100.0
+      },
+      "expected_jcs_utf8": "{\"big_sci\":1e+21,\"fixed_high\":100000000000000000000,\"fixed_low\":0.000001,\"setpoint\":85.5,\"tiny_sci\":1e-7,\"whole_float\":100}",
+      "expected_jcs_hex": "7b226269675f736369223a31652b32312c2266697865645f68696768223a3130303030303030303030303030303030303030302c2266697865645f6c6f77223a302e3030303030312c22736574706f696e74223a38352e352c2274696e795f736369223a31652d372c2277686f6c655f666c6f6174223a3130307d",
+      "expected_sha256": "ea3a0df29a7e3c44c6d926a47253091389a836a37e2eb69a5e01dc5d42f3422a"
+    },
+    {
+      "id": "unicode_and_control_escapes",
+      "description": "UTF-8 preservation for non-ASCII plus minimal JSON escaping",
+      "input": {
+        "label": "Temp ≥ 85°C — PLC\\Line1",
+        "ctrl": "a\nb\tc\"d",
+        "emoji_key_order": {
+          "€": "eur",
+          "": "ctrl",
+          "דּ": "hebrew",
+          "a": "ascii"
+        }
+      },
+      "expected_jcs_utf8": "{\"ctrl\":\"a\\nb\\tc\\\"d\",\"emoji_key_order\":{\"a\":\"ascii\",\"\":\"ctrl\",\"€\":\"eur\",\"דּ\":\"hebrew\"},\"label\":\"Temp ≥ 85°C — PLC\\\\Line1\"}",
+      "expected_jcs_hex": "7b226374726c223a22615c6e625c74635c2264222c22656d6f6a695f6b65795f6f72646572223a7b2261223a226173636969222c22c280223a226374726c222c22e282ac223a22657572222c22efacb3223a22686562726577227d2c226c6162656c223a2254656d7020e289a5203835c2b04320e2809420504c435c5c4c696e6531227d",
+      "expected_sha256": "3e29de165aefda255795a9cc30a0e4588659fd6c7f6ac782e53eb1e69e0094ad"
+    },
+    {
+      "id": "empty_containers_and_statement_shape",
+      "description": "Empty objects/arrays and in-toto Statement v1 digest map",
+      "input": {
+        "subject": [
+          {
+            "digest": {
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "name": "golden_baseline.json"
+          }
+        ],
+        "predicate": {
+          "checks": [],
+          "meta": {}
+        },
+        "_type": "https://in-toto.io/Statement/v1",
+        "predicateType": "https://github.com/omarh8/Cardinal-Labs/attestation/v1"
+      },
+      "expected_jcs_utf8": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{\"checks\":[],\"meta\":{}},\"predicateType\":\"https://github.com/omarh8/Cardinal-Labs/attestation/v1\",\"subject\":[{\"digest\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},\"name\":\"golden_baseline.json\"}]}",
+      "expected_jcs_hex": "7b225f74797065223a2268747470733a2f2f696e2d746f746f2e696f2f53746174656d656e742f7631222c22707265646963617465223a7b22636865636b73223a5b5d2c226d657461223a7b7d7d2c2270726564696361746554797065223a2268747470733a2f2f6769746875622e636f6d2f6f6d617268382f43617264696e616c2d4c6162732f6174746573746174696f6e2f7631222c227375626a656374223a5b7b22646967657374223a7b22736861323536223a2230303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030227d2c226e616d65223a22676f6c64656e5f626173656c696e652e6a736f6e227d5d7d",
+      "expected_sha256": "098c58d4d9ec486bb4e2fe0d9d18f8deeef336de066a90d59ec8612b282cfb16"
+    }
+  ],
+  "dsse_pae_vectors": [
+    {
+      "id": "empty_payload",
+      "description": "DSSEv1 PAE framing",
+      "payload_type": "application/vnd.in-toto+json",
+      "body_utf8": "",
+      "body_byte_len": 0,
+      "expected_pae_utf8": "DSSEv1 28 application/vnd.in-toto+json 0 ",
+      "expected_pae_sha256": "15db12ed81f5bfe1644f170893d0110a8f3a51c25951fc491a0c5e660a1a333b"
+    },
+    {
+      "id": "minimal_intoto_statement",
+      "description": "DSSEv1 PAE framing",
+      "payload_type": "application/vnd.in-toto+json",
+      "body_utf8": "{\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{},\"subject\":[]}",
+      "body_byte_len": 71,
+      "expected_pae_utf8": "DSSEv1 28 application/vnd.in-toto+json 71 {\"_type\":\"https://in-toto.io/Statement/v1\",\"predicate\":{},\"subject\":[]}",
+      "expected_pae_sha256": "f9ae05e2155de483cff3f1b70bf61c85f6d71ccc13e6aabee380b9c416daaa2e"
+    },
+    {
+      "id": "multibyte_utf8_byte_length",
+      "description": "PAE length prefix counts UTF-8 bytes, not Unicode code points",
+      "payload_type": "application/vnd.in-toto+json",
+      "body_utf8": "{\"note\":\"Δ=0.5°C\"}",
+      "body_byte_len": 20,
+      "expected_pae_utf8": "DSSEv1 28 application/vnd.in-toto+json 20 {\"note\":\"Δ=0.5°C\"}",
+      "expected_pae_sha256": "bea5efeb545c01617ce9956b26542c76f77f5a3b75bdcca94973545816aef521"
+    }
+  ]
+}
