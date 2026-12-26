@@ -8,3 +8,5 @@ cryptography>=42,<47
 dilithium-py==1.5.1
 # rfc8785: RFC 8785 JSON Canonicalization Scheme (JCS) for signed bodies
 rfc8785==0.1.4
+# z3-solver: SMT solver for multi-scan-cycle PLC bounded model checking
+z3-solver>=4.13,<6
