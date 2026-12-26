@@ -2,6 +2,65 @@
 
 **Cardinal Labs** — Apache License 2.0 · `v0.7.1-defense`
 
+## Verify this repository in 30 seconds
+
+Anyone can independently check what this repository ships from a fresh
+checkout. Expected result: **113/113 tests passing** on `v0.7.1-defense`
+(commit `3141662`), followed by the reproducible systems benchmark.
+
+```bash
+git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && pytest -v && python3 benchmark/systems_bench.py
+```
+
+Full documentation: [cardinallab.io/docs](https://cardinallab.io/docs) ·
+[Core Research Agenda](https://cardinallab.io/docs#research-agenda) ·
+[Quickstart](https://cardinallab.io/docs#quickstart) ·
+[Reference](https://cardinallab.io/reference)
+
+## Core research agenda
+
+Cardinal Labs organizes its technical research into nine programs, in this
+order:
+
+1. **Evaluation, verification and formal methods.**
+2. **Proprietary data generation.**
+3. **Foundation model pretraining and supervised learning.**
+4. **Reinforcement learning and RLVR.**
+5. **Distribution-shift robustness.**
+6. **Simulation and self-play.**
+7. **Continual learning.**
+8. **Recursive self-improvement.**
+9. **Meta-learning.**
+
+The important relationship between them is one feedback loop, which is a
+central technical research ambition for Cardinal Labs:
+
+> **Verification establishes the reward. RL learns from the reward. Self-play generates harder problems. Evaluation determines whether the model actually improved.**
+
+Cardinal Labs invests seriously in **reinforcement learning and RLVR
+research as a first-class core research pillar from day one**, rather than
+treating RL as merely a later feature. The RLVR reward environment in
+[`rlvr/`](rlvr/README.md) is the shipped starting point of that pillar: it
+turns deterministic verifier verdicts into `+1` / `-1` / `0` rewards. It is
+harness code only; no RLVR-trained weights are shipped or claimed.
+
+This agenda is a research direction, not a result. The compact 8B
+owned-weight cybersecurity foundation model is **in development and not yet
+trained**. All nine programs are **defense-only and read-only**: they work on
+exported state and simulated environments and never write to or command live
+controllers.
+
+### Apache-2.0 is trust distribution, not the moat
+
+This repository is released under Apache-2.0 so that operators, auditors and
+researchers can inspect the verifier, rerun it and verify its signed findings
+offline. That openness is how Cardinal distributes trust. It is not the moat.
+
+The compounding moat is the nine-program research flywheel: proprietary
+synthetic and hardware-bench data, deterministic formal-verification rewards,
+day-one RLVR, and read-only self-play, with evaluation gating every claimed
+improvement.
+
 ## Mission
 
 Cardinal Labs is an applied frontier research lab. Our goal is to build a
