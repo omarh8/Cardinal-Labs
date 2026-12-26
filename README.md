@@ -1,12 +1,12 @@
 # Cardinal Labs — Cardinal Verifier (defense-only, read-only)
 
-**Cardinal Labs** — Apache License 2.0 · `v0.7.1-defense`
+**Cardinal Labs** — Apache License 2.0 · `v0.7.2-defense`
 
 ## Verify this repository in 30 seconds
 
 Anyone can independently check what this repository ships from a fresh
-checkout. Expected result: **113/113 tests passing** on `v0.7.1-defense`
-(commit `3141662`), followed by the reproducible systems benchmark.
+checkout. Expected result: **113/113 tests passing** on `main` and on the
+`v0.7.2-defense` release tag, followed by the reproducible systems benchmark.
 
 ```bash
 git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && pytest -v && python3 benchmark/systems_bench.py
@@ -83,7 +83,7 @@ devices, networks or production systems.
 ## Where this repository fits
 
 This repository is the **first beachhead**: the open-source, defense-only,
-read-only **deterministic OT/ICS verifier** (`v0.7.1-defense`). It does four
+read-only **deterministic OT/ICS verifier** (`v0.7.2-defense`). It does four
 things to exported controller state: **Export, Compare, Reconcile, Attest**.
 It compares a simulated plant's exported state to an approved baseline,
 reconciles each difference against the management-of-change (MOC) register,
@@ -101,7 +101,7 @@ It is the piece of the plan that exists today, and it is meant to serve as:
 
 | Item | Status |
 |---|---|
-| OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.7.1-defense`) |
+| OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.7.2-defense`) |
 | Cardinal-Bench synthetic benchmark | **Implemented** (see limits below) |
 | `+1` / `-1` / `0` reward interface | **Implemented** as the RLVR reward environment in [`rlvr/`](rlvr/README.md), backed by the shipped verifier; includes a CPU loop smoke test and a GPU-ready GRPO training and ablation harness |
 | Cybersecurity foundation model | **In design and development. Not yet trained.** No weights, checkpoints or model results exist or are claimed |
@@ -111,7 +111,7 @@ This repository contains **no trained model, no weights and no model results**; 
 claims customers, field deployments, partnerships or compliance
 certification.
 
-### Honest limits of v0.7.1
+### Honest limits of v0.7.2
 
 - **The benchmark data is synthetic.** Cardinal-Bench results say nothing
   about real plants.
@@ -152,7 +152,7 @@ The model **proposes**; the verifier **decides**.
 | **Coverage of every weakness** | A defender must cover every weakness, so coverage depends on systematic, extensible checks: check catalogs, read-only vendor adapters that map each vendor's exports into one representation, and a library of de-identified drift patterns. |
 
 **Honest limits.** This is a design, not a result. Only the OT/ICS verifier
-(`v0.7.1-defense`), the hybrid attestation format, the RLVR reward
+(`v0.7.2-defense`), the hybrid attestation format, the RLVR reward
 environment and harness (`rlvr/`) and the scoping exist. The
 model, the synthetic data factories, the vendor
 adapters, the drift library and the verifiers for other domains are not
@@ -205,7 +205,7 @@ positioning rests on three structural differences:
 | **2. Deterministic, read-only proof with trained abstention** | Probabilistic model output, oriented toward finding and validating vulnerabilities. | The verifier decides questions about exported state from explicit predicates, never writes to or commands the monitored system, and seals each run as a hybrid Ed25519 + ML-DSA-65 attestation a third party can verify offline. The model is meant to be trained with verifiable rewards (`+1` / `-1` / `0`) so that it abstains when evidence is missing, and only verifier-confirmed claims reach a signed report. The verifier and reward environment are **shipped**; the abstention-trained model is **not trained**. |
 | **3. Zero-token pre-filtering and owned weights** | Usage is billed per token (Titanium: $6 input / $30 output per million), which is costly for continuous checks over large volumes of security telemetry. | `verify.py` and the L5X, PLCopen and SCADA CSV parsers are **designed** to settle most routine checks at zero tokens before any model inference, with owned weights for the slice that needs reasoning. The share filtered is a design target, not a measured production result. |
 
-**Shipped today:** the OT/ICS verifier (`v0.7.1-defense`), the hybrid
+**Shipped today:** the OT/ICS verifier (`v0.7.2-defense`), the hybrid
 attestation format, the industrial export parsers, Cardinal-Bench and the
 adversarial benchmark, and the RLVR reward environment and harness.
 **In development:** the owned 8B weights and an air-gapped deployment
