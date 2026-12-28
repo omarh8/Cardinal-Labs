@@ -1,15 +1,25 @@
 # Cardinal Labs — Cardinal Verifier (defense-only, read-only)
 
-**Cardinal Labs** — Apache License 2.0 · `v0.7.2-defense`
+**Cardinal Labs** — Apache License 2.0 · `v0.7.2-defense` + PR #1 (`dd021a0`) on `main`
+
+**All in on verifiable Recursive Self-Improvement (RSI).** Cardinal Labs is going all in on verifiable RSI as its overarching research and product north star: the closed-loop flywheel that ties together all nine research programs below. See the [Core Research Agenda](https://cardinallab.io/docs#research-agenda).
 
 ## Verify this repository in 30 seconds
 
 Anyone can independently check what this repository ships from a fresh
-checkout. Expected result: **113/113 tests passing** on `main` and on the
+checkout. Expected result: **124 tests passing** on `main` (which includes
+merged PR #1, `dd021a0`), and **113/113 tests passing** on the
 `v0.7.2-defense` release tag, followed by the reproducible systems benchmark.
 
 ```bash
 git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && pytest -v && python3 benchmark/systems_bench.py
+```
+
+To reproduce the 60-case Z3 murder board added by PR #1 (expected: Cardinal
+Z3 BMC at 100% precision, 100% recall, 100% F1 and 0% FPR):
+
+```bash
+git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && pip install -r requirements.txt && python3 benchmark/murder_board.py
 ```
 
 Full documentation: [cardinallab.io/docs](https://cardinallab.io/docs) ·
@@ -17,7 +27,13 @@ Full documentation: [cardinallab.io/docs](https://cardinallab.io/docs) ·
 [Quickstart](https://cardinallab.io/docs#quickstart) ·
 [Reference](https://cardinallab.io/reference)
 
-## Core research agenda
+## Core research agenda: all in on verifiable RSI
+
+Cardinal Labs is going all in on **verifiable Recursive Self-Improvement
+(RSI)**. RSI is the overarching research and product north star, and the
+closed-loop flywheel that ties all nine research programs together: each
+program either supplies the verifiable reward, learns from it, generates
+harder problems, or checks whether the model actually improved.
 
 Cardinal Labs organizes its technical research into nine programs, in this
 order:
@@ -29,13 +45,36 @@ order:
 5. **Distribution-shift robustness.**
 6. **Simulation and self-play.**
 7. **Continual learning.**
-8. **Recursive self-improvement.**
+8. **Recursive self-improvement.** Using verified outputs and evaluations to improve the training process itself, always gated by the verifier; also the overarching flywheel across all nine programs.
 9. **Meta-learning.**
 
 The important relationship between them is one feedback loop, which is a
 central technical research ambition for Cardinal Labs:
 
 > **Verification establishes the reward. RL learns from the reward. Self-play generates harder problems. Evaluation determines whether the model actually improved.**
+
+Run repeatedly, this loop is verifiable RSI.
+
+### Why OT/ICS is uniquely suited to verifiable RSI
+
+Recursive self-improvement is only as trustworthy as the signal that decides
+whether an improvement is real. In most domains that signal comes from human
+labels or learned reward models, which are costly and open to reward hacking.
+Exported OT/ICS controller logic has precise, deterministic semantics that a
+formal solver can check exactly. Deterministic **SMT/Z3 formal verification**
+therefore acts as an exact mathematical reward oracle: no reward hacking and
+no human-label bottleneck. Self-play generates harder defensive problems for
+that oracle to score, and evaluation decides whether the next cycle starts
+from a genuinely better model.
+
+The shipped basis for that oracle is `v0.7.2-defense` plus merged PR #1
+([`dd021a0`](https://github.com/omarh8/Cardinal-Labs/commit/dd021a0)), which
+adds the Z3 multi-scan-cycle bounded model checker, the self-play RLVR oracle
+and the 60-case Z3 murder board, with **124 tests passing** on `main`. On the
+murder board (36 Z3-SAT vulnerable cases and 24 Z3-UNSAT safe controls), the
+Cardinal Z3 BMC verifier scores **100% precision, 100% recall and 100% F1,
+with 0% FPR**, at **37.38 ms average** per case. These are verifier results on
+synthetic benchmark cases, not model results.
 
 Cardinal Labs invests seriously in **reinforcement learning and RLVR
 research as a first-class core research pillar from day one**, rather than
@@ -56,7 +95,7 @@ This repository is released under Apache-2.0 so that operators, auditors and
 researchers can inspect the verifier, rerun it and verify its signed findings
 offline. That openness is how Cardinal distributes trust. It is not the moat.
 
-The compounding moat is the nine-program research flywheel: proprietary
+The compounding moat is verifiable RSI, the nine-program research flywheel: proprietary
 synthetic and hardware-bench data, deterministic formal-verification rewards,
 day-one RLVR, and read-only self-play, with evaluation gating every claimed
 improvement.
