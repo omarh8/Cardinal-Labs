@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 _MODBUS_TABLE_RANGES: dict[str, tuple[int, int]] = {
     "coil": (1, 9999),
@@ -27,6 +28,10 @@ _MODBUS_TABLE_RANGES: dict[str, tuple[int, int]] = {
     "input_register": (30001, 39999),
     "holding_register": (40001, 49999),
 }
+
+_WRITABLE_ACCESS = {"RW", "W", "WO", "WRITE", "WRITE_ONLY", "READ_WRITE"}
+_READ_ONLY_ACCESS = {"RO"}
+_SCALING_FIELDS = ("raw_min", "raw_max", "eng_min", "eng_max", "safety_min", "safety_max")
 
 _MODBUS_READ_ONLY_TABLES = {"discrete_input", "input_register"}
 
@@ -80,12 +85,79 @@ def _load_payload(source: dict[str, Any] | str | bytes | Path) -> tuple[dict[str
     return json.loads(source), hashlib.sha256(raw).hexdigest()
 
 
-def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str, Any]:
-    """Verify a Modbus or DNP3 register-map configuration and return a structured report."""
+def _finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _invalid_map(controller_id: str, protocol: str, sha256: str, message: str) -> dict[str, Any]:
+    return {
+        "controller_id": controller_id,
+        "protocol": protocol,
+        "register_count": 0,
+        "verdict": "FAIL",
+        "sha256": sha256,
+        "issues": [RegisterIssue(
+            code="INVALID_REGISTER_MAP",
+            severity="FAIL",
+            point_name=controller_id,
+            message=message,
+        ).to_dict()],
+    }
+
+
+def _extract_plc_safety_tags(
+    plc_program: Any | None = None,
+    plc_safety_tags: Iterable[str] | None = None,
+) -> dict[str, str]:
+    """Build case-insensitive map of PLC [SAFETY]-tagged variable & alias names."""
+    tags: dict[str, str] = {}
+    if plc_safety_tags:
+        for t in plc_safety_tags:
+            s = str(t).strip()
+            if s:
+                tags[s.lower()] = s
+    if plc_program is not None:
+        prog = plc_program
+        if isinstance(prog, (Path, str, bytes)):
+            from bmc.ir import compile_plc
+            prog = compile_plc(prog)
+        safety_targets: set[str] = set()
+        for vname, decl in getattr(prog, "variables", {}).items():
+            if getattr(decl, "is_safety", False):
+                tags[vname.lower()] = vname
+                safety_targets.add(vname)
+        for alias_name, target_name in getattr(prog, "aliases", {}).items():
+            if target_name in safety_targets:
+                tags[alias_name.lower()] = f"{alias_name} -> {target_name}"
+    return tags
+
+
+def verify_register_map(
+    source: dict[str, Any] | str | bytes | Path,
+    *,
+    plc_program: Any | None = None,
+    plc_safety_tags: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Verify a Modbus or DNP3 register-map configuration and return a structured report.
+
+    When plc_program or plc_safety_tags is supplied, also enforces cross-artifact
+    safety-point consistency: any register mapped to a PLC [SAFETY]-tagged variable
+    (or an L5X alias of one) must be strictly read-only (RO).
+    """
+    safety_lookup = _extract_plc_safety_tags(plc_program, plc_safety_tags)
     data, sha256 = _load_payload(source)
+    if not isinstance(data, dict):
+        return _invalid_map("UNKNOWN-CONTROLLER", "unknown", sha256, "Register map must be a JSON object")
     controller_id = str(data.get("controller_id") or "UNKNOWN-CONTROLLER")
     protocol = str(data.get("protocol") or "modbus").strip().lower()
-    registers = data.get("registers") or []
+    registers = data.get("registers")
+    if registers is None:
+        registers = []
 
     issues: list[RegisterIssue] = []
 
@@ -105,6 +177,10 @@ def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str
             "issues": [i.to_dict() for i in issues],
         }
 
+    if not isinstance(registers, list) or not registers:
+        return _invalid_map(controller_id, protocol, sha256,
+                            "Register map must contain a non-empty 'registers' list")
+
     # Track occupied slots to detect overlaps
     # Modbus: (table, address) -> first point name
     modbus_occupied: dict[tuple[str, int], str] = {}
@@ -112,19 +188,75 @@ def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str
     dnp3_occupied: dict[tuple[int, int], str] = {}
 
     for idx, reg in enumerate(registers):
+        if not isinstance(reg, dict):
+            issues.append(RegisterIssue(
+                code="INVALID_REGISTER_ENTRY",
+                severity="FAIL",
+                point_name=f"point_{idx}",
+                message=f"Register entry {idx} must be a JSON object",
+            ))
+            continue
         name = str(reg.get("name") or f"point_{idx}")
-        dtype = str(reg.get("data_type") or "INT16").strip().upper()
-        access = str(reg.get("access") or "RO").strip().upper()
-        is_safety = bool(reg.get("safety", False))
+        raw_dtype = reg.get("data_type", "INT16")
+        raw_access = reg.get("access", "RO")
+        dtype = raw_dtype.strip().upper() if isinstance(raw_dtype, str) else str(raw_dtype)
+        access = raw_access.strip().upper() if isinstance(raw_access, str) else str(raw_access)
+        safety_value = reg.get("safety", False)
+        is_safety = safety_value is True
+
+        if not isinstance(raw_access, str) or access not in _WRITABLE_ACCESS | _READ_ONLY_ACCESS:
+            issues.append(RegisterIssue(
+                code="INVALID_ACCESS_MODE",
+                severity="FAIL",
+                point_name=name,
+                message=f"Unknown access mode {raw_access!r} on point {name!r}",
+            ))
+        if not isinstance(safety_value, bool):
+            issues.append(RegisterIssue(
+                code="INVALID_SAFETY_FLAG",
+                severity="FAIL",
+                point_name=name,
+                message=f"Safety flag on point {name!r} must be a boolean, got {safety_value!r}",
+            ))
+        if protocol == "modbus" and (not isinstance(raw_dtype, str) or dtype not in _TYPE_WIDTH_REGISTERS):
+            issues.append(RegisterIssue(
+                code="UNSUPPORTED_DATA_TYPE",
+                severity="FAIL",
+                point_name=name,
+                message=f"Unsupported Modbus data type {raw_dtype!r} on point {name!r}",
+            ))
 
         # 1. Writable safety point check
-        if is_safety and access in ("RW", "W", "WRITE", "READ_WRITE"):
+        if is_safety and access in _WRITABLE_ACCESS:
             issues.append(RegisterIssue(
                 code="WRITABLE_SAFETY_POINT",
                 severity="FAIL",
                 point_name=name,
                 message=f"Safety-critical {protocol.upper()} point {name!r} has writable access={access!r} (must be RO)",
             ))
+
+        # 1b. Cross-artifact PLC [SAFETY] tag <-> register-map consistency check
+        if safety_lookup:
+            candidates = [
+                reg.get("plc_tag"),
+                reg.get("tag"),
+                reg.get("name"),
+            ]
+            matched_tag: str | None = None
+            for cand in candidates:
+                if isinstance(cand, str) and cand.strip().lower() in safety_lookup:
+                    matched_tag = safety_lookup[cand.strip().lower()]
+                    break
+            if matched_tag is not None and access not in _READ_ONLY_ACCESS:
+                issues.append(RegisterIssue(
+                    code="CROSS_ARTIFACT_SAFETY_WRITE",
+                    severity="FAIL",
+                    point_name=name,
+                    message=(
+                        f"Cross-artifact safety violation: {protocol.upper()} point {name!r} maps to "
+                        f"PLC [SAFETY] tag {matched_tag!r} with non-RO access={raw_access!r} (must be RO)"
+                    ),
+                ))
 
         # 2. Protocol-specific address range & overlap checks
         if protocol == "modbus":
@@ -137,7 +269,7 @@ def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str
                     point_name=name,
                     message=f"Unknown Modbus table {table!r} on point {name!r}",
                 ))
-            elif not isinstance(addr, int):
+            elif not isinstance(addr, int) or isinstance(addr, bool):
                 issues.append(RegisterIssue(
                     code="INVALID_ADDRESS_RANGE",
                     severity="FAIL",
@@ -158,7 +290,7 @@ def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str
                             f"outside valid range [{lo}..{hi}]"
                         ),
                     ))
-                if table in _MODBUS_READ_ONLY_TABLES and access in ("RW", "W", "WRITE", "READ_WRITE"):
+                if table in _MODBUS_READ_ONLY_TABLES and access in _WRITABLE_ACCESS:
                     issues.append(RegisterIssue(
                         code="INVALID_ACCESS_MODE",
                         severity="FAIL",
@@ -183,7 +315,7 @@ def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str
             # DNP3
             grp = reg.get("group")
             pt_idx = reg.get("index")
-            if not isinstance(grp, int) or grp < 0 or not isinstance(pt_idx, int) or pt_idx < 0:
+            if not isinstance(grp, int) or isinstance(grp, bool) or grp < 0 or not isinstance(pt_idx, int) or isinstance(pt_idx, bool) or pt_idx < 0:
                 issues.append(RegisterIssue(
                     code="INVALID_ADDRESS_RANGE",
                     severity="FAIL",
@@ -206,12 +338,24 @@ def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str
                     dnp3_occupied[key] = name
 
         # 3. Analog engineering-unit scaling & safety envelope checks
-        raw_min = reg.get("raw_min")
-        raw_max = reg.get("raw_max")
-        eng_min = reg.get("eng_min")
-        eng_max = reg.get("eng_max")
-        safety_min = reg.get("safety_min")
-        safety_max = reg.get("safety_max")
+        scaling: dict[str, Any] = {}
+        for field in _SCALING_FIELDS:
+            value = reg.get(field)
+            if value is not None and not _finite_number(value):
+                issues.append(RegisterIssue(
+                    code="SCALING_OUT_OF_BOUNDS",
+                    severity="FAIL",
+                    point_name=name,
+                    message=f"Invalid scaling on {name!r}: {field} must be a finite number, got {value!r}",
+                ))
+                value = None
+            scaling[field] = value
+        raw_min = scaling["raw_min"]
+        raw_max = scaling["raw_max"]
+        eng_min = scaling["eng_min"]
+        eng_max = scaling["eng_max"]
+        safety_min = scaling["safety_min"]
+        safety_max = scaling["safety_max"]
 
         if raw_min is not None and raw_max is not None and raw_min >= raw_max:
             issues.append(RegisterIssue(
@@ -242,6 +386,14 @@ def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str
                 message=f"Engineering ceiling eng_max={eng_max} > safety_max={safety_max} on {name!r}",
             ))
 
+        if safety_min is not None and safety_max is not None and safety_min > safety_max:
+            issues.append(RegisterIssue(
+                code="SCALING_OUT_OF_BOUNDS",
+                severity="FAIL",
+                point_name=name,
+                message=f"Invalid safety limits on {name!r}: safety_min ({safety_min}) > safety_max ({safety_max})",
+            ))
+
     verdict = "FAIL" if issues else "PASS"
     return {
         "controller_id": controller_id,
@@ -249,5 +401,6 @@ def verify_register_map(source: dict[str, Any] | str | bytes | Path) -> dict[str
         "register_count": len(registers),
         "verdict": verdict,
         "sha256": sha256,
+        "cross_artifact_safety_tags_checked": len(safety_lookup),
         "issues": [i.to_dict() for i in issues],
     }

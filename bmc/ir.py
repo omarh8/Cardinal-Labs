@@ -1,9 +1,9 @@
 """Canonical PLC Intermediate Representation and read-only XML/ST/RLL front-end.
 
 Compiles Rockwell Studio 5000 L5X (Structured Text & RLL Ladder Logic, including
-multi-routine JSR call graphs) and PLCopen XML (IEC 61131-10 Structured Text)
-exports into a deterministic scan-cycle transition IR suitable for Z3 Bounded
-Model Checking (BMC).
+multi-routine JSR call graphs, UDT dotted member paths, and Add-On Instructions)
+and PLCopen XML (IEC 61131-10 Structured Text) exports into a deterministic
+scan-cycle transition IR suitable for Z3 Bounded Model Checking (BMC).
 
 Defense-only, read-only. Reuses parsers.common.safe_parse_xml to reject
 DOCTYPE/ENTITY declarations (XXE protection).
@@ -12,24 +12,34 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from parsers.common import ParseError, local_name, parse_scalar, safe_parse_xml
 
 from .ast_nodes import (
+    AoiCallStmt,
     AssignStmt,
     BinExpr,
     CallExpr,
+    CtdStmt,
     CtuStmt,
+    CtudStmt,
     Expr,
+    FTrigStmt,
     IfStmt,
     JsrStmt,
     LatchStmt,
     LitExpr,
     PLCProgram,
+    RsStmt,
+    RTrigStmt,
+    SrStmt,
     Stmt,
+    TofStmt,
     TonStmt,
+    TpStmt,
     UnaryExpr,
     VarDecl,
     VarExpr,
@@ -38,19 +48,28 @@ from .ast_nodes import (
 from .st_parser import STParser, parse_st_expr, parse_st_program, tokenize_st
 
 __all__ = [
+    "AoiCallStmt",
     "AssignStmt",
     "BinExpr",
     "CallExpr",
+    "CtdStmt",
     "CtuStmt",
+    "CtudStmt",
     "Expr",
+    "FTrigStmt",
     "IfStmt",
     "JsrStmt",
     "LatchStmt",
     "LitExpr",
     "PLCProgram",
+    "RsStmt",
+    "RTrigStmt",
+    "SrStmt",
     "STParser",
     "Stmt",
+    "TofStmt",
     "TonStmt",
+    "TpStmt",
     "UnaryExpr",
     "VarDecl",
     "VarExpr",
@@ -63,6 +82,31 @@ __all__ = [
     "parse_st_program",
     "tokenize_st",
 ]
+
+
+@dataclass(frozen=True)
+class _UDTMember:
+    name: str
+    raw_type: str
+    desc: str = ""
+    default: Any = None
+
+
+@dataclass(frozen=True)
+class _AOIParam:
+    name: str
+    usage: str  # "input", "output", "inout"
+    raw_type: str
+    default: Any = None
+    is_safety: bool = False
+
+
+@dataclass(frozen=True)
+class _AOIDef:
+    name: str
+    params: tuple[_AOIParam, ...]
+    local_tags: tuple[tuple[str, VarType, Any, bool], ...]
+    statements: tuple[Stmt, ...]
 
 
 def _parse_rll_atom(arg: str) -> Expr:
@@ -158,14 +202,18 @@ def _or_exprs(exprs: list[Expr]) -> Expr:
 _CMP_MAP = {"GRT": ">", "GEQ": ">=", "LES": "<", "LEQ": "<=", "EQU": "=", "NEQ": "<>"}
 
 
-def _compile_rll_sequence(elems: list[tuple[str, Any]], incoming: Expr) -> tuple[Expr, list[Stmt]]:
+def _compile_rll_sequence(
+    elems: list[tuple[str, Any]],
+    incoming: Expr,
+    known_aois: dict[str, _AOIDef] | None = None,
+) -> tuple[Expr, list[Stmt]]:
     cond = incoming
     stmts: list[Stmt] = []
     for op, payload in elems:
         if op == "BRANCH":
             branch_conds: list[Expr] = []
             for branch in payload:
-                bc, bs = _compile_rll_sequence(branch, cond)
+                bc, bs = _compile_rll_sequence(branch, cond, known_aois)
                 if bs:
                     stmts.extend(bs)
                 else:
@@ -194,11 +242,55 @@ def _compile_rll_sequence(elems: list[tuple[str, Any]], incoming: Expr) -> tuple
             name = payload[0]
             pt = int(payload[1])
             stmts.append(TonStmt(name=name, in_expr=cond, pt=pt))
+        elif op == "TOF":
+            name = payload[0]
+            pt = int(payload[1])
+            if pt < 1:
+                raise ParseError("TOF PT must be >= 1")
+            stmts.append(TofStmt(name=name, in_expr=cond, pt=pt))
+        elif op == "TP":
+            name = payload[0]
+            pt = int(payload[1])
+            if pt < 1:
+                raise ParseError("TP PT must be >= 1")
+            stmts.append(TpStmt(name=name, in_expr=cond, pt=pt))
+        elif op == "R_TRIG":
+            stmts.append(RTrigStmt(name=payload[0], clk_expr=cond))
+        elif op == "F_TRIG":
+            stmts.append(FTrigStmt(name=payload[0], clk_expr=cond))
+        elif op == "SR":
+            if len(payload) >= 3:
+                stmts.append(SrStmt(name=payload[0], s_expr=_parse_rll_atom(payload[1]), r_expr=_parse_rll_atom(payload[2])))
+            elif len(payload) == 2:
+                stmts.append(SrStmt(name=payload[0], s_expr=cond, r_expr=_parse_rll_atom(payload[1])))
+            else:
+                raise ParseError("SR instruction requires (name, set, reset)")
+        elif op == "RS":
+            if len(payload) >= 3:
+                stmts.append(RsStmt(name=payload[0], s_expr=_parse_rll_atom(payload[1]), r_expr=_parse_rll_atom(payload[2])))
+            elif len(payload) == 2:
+                stmts.append(RsStmt(name=payload[0], s_expr=cond, r_expr=_parse_rll_atom(payload[1])))
+            else:
+                raise ParseError("RS instruction requires (name, set, reset)")
         elif op == "CTU":
             name = payload[0]
             pv = int(payload[1])
             wrap = int(payload[2]) if len(payload) > 2 else None
             stmts.append(CtuStmt(name=name, cu_expr=cond, reset_expr=LitExpr(False), pv=pv, wrap_mod=wrap))
+        elif op == "CTD":
+            name = payload[0]
+            pv = int(payload[1])
+            ld_expr = _parse_rll_atom(payload[2]) if len(payload) > 2 else LitExpr(False)
+            stmts.append(CtdStmt(name=name, cd_expr=cond, ld_expr=ld_expr, pv=pv))
+        elif op == "CTUD":
+            if len(payload) < 2:
+                raise ParseError("CTUD instruction requires at least (name, pv)")
+            name = payload[0]
+            pv = int(payload[1])
+            cd_expr = _parse_rll_atom(payload[2]) if len(payload) > 2 else LitExpr(False)
+            r_expr = _parse_rll_atom(payload[3]) if len(payload) > 3 else LitExpr(False)
+            ld_expr = _parse_rll_atom(payload[4]) if len(payload) > 4 else LitExpr(False)
+            stmts.append(CtudStmt(name=name, cu_expr=cond, cd_expr=cd_expr, reset_expr=r_expr, ld_expr=ld_expr, pv=pv))
         elif op == "RES":
             name = payload[0]
             stmts.append(
@@ -219,14 +311,26 @@ def _compile_rll_sequence(elems: list[tuple[str, Any]], incoming: Expr) -> tuple
             if not payload:
                 raise ParseError("JSR instruction requires a target routine name")
             stmts.append(JsrStmt(routine_name=payload[0], cond=cond))
+        elif known_aois and op in known_aois:
+            if not payload:
+                raise ParseError(f"AOI call {op!r} requires an instance name")
+            aoi_def = known_aois[op]
+            stmts.append(
+                AoiCallStmt(
+                    aoi_name=aoi_def.name,
+                    instance_name=payload[0],
+                    args=tuple(_parse_rll_atom(a) for a in payload[1:]),
+                    cond=cond,
+                )
+            )
         else:
             raise ParseError(f"unsupported RLL instruction: {op}")
     return cond, stmts
 
 
-def parse_rll_rung(rung_text: str) -> list[Stmt]:
+def parse_rll_rung(rung_text: str, known_aois: dict[str, _AOIDef] | None = None) -> list[Stmt]:
     elems = _parse_rll_elements(rung_text)
-    _, stmts = _compile_rll_sequence(elems, LitExpr(True))
+    _, stmts = _compile_rll_sequence(elems, LitExpr(True), known_aois)
     return stmts
 
 
@@ -239,19 +343,34 @@ def _map_plc_type(raw_type: str) -> VarType:
     return "INT"
 
 
+def _default_for_type(vtype: VarType) -> bool | int | float:
+    if vtype == "BOOL":
+        return False
+    if vtype == "REAL":
+        return 0.0
+    return 0
+
+
+def _coerce_initial(val: Any, vtype: VarType) -> bool | int | float:
+    if val is None:
+        return _default_for_type(vtype)
+    if vtype == "BOOL":
+        return bool(val)
+    if vtype == "REAL":
+        return float(val)
+    return int(val)
+
+
 def _parse_bounds_from_desc(desc: str) -> tuple[int | float | None, int | float | None, bool]:
-    is_input = "[INPUT]" in desc.upper()
-    m = re.search(
-        r"\[(?:RANGE:\s*)?(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*\]",
-        desc,
-        re.IGNORECASE,
-    )
+    lo: int | float | None = None
+    hi: int | float | None = None
+    is_in = "[INPUT]" in desc.upper()
+    m = re.search(r"\[\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*\]", desc)
     if m:
-        lo_s, hi_s = m.group(1), m.group(2)
-        lo: int | float = float(lo_s) if "." in lo_s else int(lo_s)
-        hi: int | float = float(hi_s) if "." in hi_s else int(hi_s)
-        return lo, hi, is_input
-    return None, None, is_input
+        s_lo, s_hi = m.group(1), m.group(2)
+        lo = float(s_lo) if "." in s_lo else int(s_lo)
+        hi = float(s_hi) if "." in s_hi else int(s_hi)
+    return lo, hi, is_in
 
 
 def _collect_written_and_read(stmts: list[Stmt]) -> tuple[set[str], set[str], dict[str, VarType]]:
@@ -339,6 +458,32 @@ def _collect_written_and_read(stmts: list[Stmt]) -> tuple[set[str], set[str], di
             inferred_types[f"{s.name}_Q"] = "BOOL"
             inferred_types[f"{s.name}_DN"] = "BOOL"
             walk_expr(s.in_expr, "BOOL")
+        elif isinstance(s, TofStmt):
+            written.update({f"{s.name}_ET", f"{s.name}_ACC", f"{s.name}_Q", f"{s.name}_DN"})
+            inferred_types[f"{s.name}_ET"] = "INT"
+            inferred_types[f"{s.name}_ACC"] = "INT"
+            inferred_types[f"{s.name}_Q"] = "BOOL"
+            inferred_types[f"{s.name}_DN"] = "BOOL"
+            walk_expr(s.in_expr, "BOOL")
+        elif isinstance(s, TpStmt):
+            written.update({f"{s.name}_ET", f"{s.name}_ACC", f"{s.name}_Q", f"{s.name}_DN", f"{s.name}_PREV_IN"})
+            inferred_types[f"{s.name}_ET"] = "INT"
+            inferred_types[f"{s.name}_ACC"] = "INT"
+            inferred_types[f"{s.name}_Q"] = "BOOL"
+            inferred_types[f"{s.name}_DN"] = "BOOL"
+            inferred_types[f"{s.name}_PREV_IN"] = "BOOL"
+            walk_expr(s.in_expr, "BOOL")
+        elif isinstance(s, (RTrigStmt, FTrigStmt)):
+            written.update({f"{s.name}_Q", f"{s.name}_M"})
+            inferred_types[f"{s.name}_Q"] = "BOOL"
+            inferred_types[f"{s.name}_M"] = "BOOL"
+            walk_expr(s.clk_expr, "BOOL")
+        elif isinstance(s, (SrStmt, RsStmt)):
+            written.update({s.name, f"{s.name}_Q"})
+            inferred_types[s.name] = "BOOL"
+            inferred_types[f"{s.name}_Q"] = "BOOL"
+            walk_expr(s.s_expr, "BOOL")
+            walk_expr(s.r_expr, "BOOL")
         elif isinstance(s, CtuStmt):
             written.update({f"{s.name}_CV", f"{s.name}_ACC", f"{s.name}_Q", f"{s.name}_DN"})
             inferred_types[f"{s.name}_CV"] = "INT"
@@ -347,8 +492,33 @@ def _collect_written_and_read(stmts: list[Stmt]) -> tuple[set[str], set[str], di
             inferred_types[f"{s.name}_DN"] = "BOOL"
             walk_expr(s.cu_expr, "BOOL")
             walk_expr(s.reset_expr, "BOOL")
+        elif isinstance(s, CtdStmt):
+            written.update({f"{s.name}_CV", f"{s.name}_ACC", f"{s.name}_Q", f"{s.name}_DN"})
+            inferred_types[f"{s.name}_CV"] = "INT"
+            inferred_types[f"{s.name}_ACC"] = "INT"
+            inferred_types[f"{s.name}_Q"] = "BOOL"
+            inferred_types[f"{s.name}_DN"] = "BOOL"
+            walk_expr(s.cd_expr, "BOOL")
+            walk_expr(s.ld_expr, "BOOL")
+        elif isinstance(s, CtudStmt):
+            written.update({f"{s.name}_CV", f"{s.name}_ACC", f"{s.name}_QU", f"{s.name}_QD", f"{s.name}_Q"})
+            inferred_types[f"{s.name}_CV"] = "INT"
+            inferred_types[f"{s.name}_ACC"] = "INT"
+            inferred_types[f"{s.name}_QU"] = "BOOL"
+            inferred_types[f"{s.name}_QD"] = "BOOL"
+            inferred_types[f"{s.name}_Q"] = "BOOL"
+            walk_expr(s.cu_expr, "BOOL")
+            walk_expr(s.cd_expr, "BOOL")
+            walk_expr(s.reset_expr, "BOOL")
+            walk_expr(s.ld_expr, "BOOL")
         elif isinstance(s, JsrStmt):
             walk_expr(s.cond, "BOOL")
+        elif isinstance(s, AoiCallStmt):
+            walk_expr(s.cond, "BOOL")
+            for a in s.args:
+                walk_expr(a)
+            for _, a in s.named_args:
+                walk_expr(a)
 
     for st in stmts:
         walk_stmt(st)
@@ -358,23 +528,23 @@ def _collect_written_and_read(stmts: list[Stmt]) -> tuple[set[str], set[str], di
 def _raw_bytes(source: str | bytes | Path) -> bytes:
     if isinstance(source, Path):
         return source.read_bytes()
-    if isinstance(source, str):
-        return source.encode("utf-8")
-    return source
+    if isinstance(source, bytes):
+        return source
+    return source.encode("utf-8")
 
 
 def _resolve_aliases(raw_aliases: dict[str, str]) -> dict[str, str]:
-    """Resolve transitive L5X AliasFor chains (A -> B -> C) with cycle detection."""
+    """Transitively resolve L5X AliasFor chains, rejecting cycles with ParseError."""
     resolved: dict[str, str] = {}
     for alias in raw_aliases:
-        cur = alias
-        seen: set[str] = {cur}
+        seen: list[str] = [alias]
+        cur = raw_aliases[alias]
         while cur in raw_aliases:
-            nxt = raw_aliases[cur]
-            if nxt in seen:
-                raise ParseError(f"circular AliasFor chain detected involving {alias!r} -> {nxt!r}")
-            seen.add(nxt)
-            cur = nxt
+            if cur in seen:
+                chain = " -> ".join(seen + [cur])
+                raise ParseError(f"circular L5X AliasFor chain detected: {chain}")
+            seen.append(cur)
+            cur = raw_aliases[cur]
         resolved[alias] = cur
     return resolved
 
@@ -427,6 +597,40 @@ def _rewrite_stmt_aliases(s: Stmt, aliases: dict[str, str]) -> Stmt:
             in_expr=_rewrite_expr_aliases(s.in_expr, aliases),
             pt=s.pt,
         )
+    if isinstance(s, TofStmt):
+        return TofStmt(
+            name=aliases.get(s.name, s.name),
+            in_expr=_rewrite_expr_aliases(s.in_expr, aliases),
+            pt=s.pt,
+        )
+    if isinstance(s, TpStmt):
+        return TpStmt(
+            name=aliases.get(s.name, s.name),
+            in_expr=_rewrite_expr_aliases(s.in_expr, aliases),
+            pt=s.pt,
+        )
+    if isinstance(s, RTrigStmt):
+        return RTrigStmt(
+            name=aliases.get(s.name, s.name),
+            clk_expr=_rewrite_expr_aliases(s.clk_expr, aliases),
+        )
+    if isinstance(s, FTrigStmt):
+        return FTrigStmt(
+            name=aliases.get(s.name, s.name),
+            clk_expr=_rewrite_expr_aliases(s.clk_expr, aliases),
+        )
+    if isinstance(s, SrStmt):
+        return SrStmt(
+            name=aliases.get(s.name, s.name),
+            s_expr=_rewrite_expr_aliases(s.s_expr, aliases),
+            r_expr=_rewrite_expr_aliases(s.r_expr, aliases),
+        )
+    if isinstance(s, RsStmt):
+        return RsStmt(
+            name=aliases.get(s.name, s.name),
+            s_expr=_rewrite_expr_aliases(s.s_expr, aliases),
+            r_expr=_rewrite_expr_aliases(s.r_expr, aliases),
+        )
     if isinstance(s, CtuStmt):
         return CtuStmt(
             name=aliases.get(s.name, s.name),
@@ -435,9 +639,33 @@ def _rewrite_stmt_aliases(s: Stmt, aliases: dict[str, str]) -> Stmt:
             pv=s.pv,
             wrap_mod=s.wrap_mod,
         )
+    if isinstance(s, CtdStmt):
+        return CtdStmt(
+            name=aliases.get(s.name, s.name),
+            cd_expr=_rewrite_expr_aliases(s.cd_expr, aliases),
+            ld_expr=_rewrite_expr_aliases(s.ld_expr, aliases),
+            pv=s.pv,
+        )
+    if isinstance(s, CtudStmt):
+        return CtudStmt(
+            name=aliases.get(s.name, s.name),
+            cu_expr=_rewrite_expr_aliases(s.cu_expr, aliases),
+            cd_expr=_rewrite_expr_aliases(s.cd_expr, aliases),
+            reset_expr=_rewrite_expr_aliases(s.reset_expr, aliases),
+            ld_expr=_rewrite_expr_aliases(s.ld_expr, aliases),
+            pv=s.pv,
+        )
     if isinstance(s, JsrStmt):
         return JsrStmt(
             routine_name=s.routine_name,
+            cond=_rewrite_expr_aliases(s.cond, aliases),
+        )
+    if isinstance(s, AoiCallStmt):
+        return AoiCallStmt(
+            aoi_name=s.aoi_name,
+            instance_name=aliases.get(s.instance_name, s.instance_name),
+            args=tuple(_rewrite_expr_aliases(a, aliases) for a in s.args),
+            named_args=tuple((k, _rewrite_expr_aliases(v, aliases)) for k, v in s.named_args),
             cond=_rewrite_expr_aliases(s.cond, aliases),
         )
     return s
@@ -452,6 +680,19 @@ def _stmts_contain_jsr(stmts: list[Stmt] | tuple[Stmt, ...]) -> bool:
                 if _stmts_contain_jsr(body):
                     return True
             if _stmts_contain_jsr(s.else_body):
+                return True
+    return False
+
+
+def _stmts_contain_aoi(stmts: list[Stmt] | tuple[Stmt, ...]) -> bool:
+    for s in stmts:
+        if isinstance(s, AoiCallStmt):
+            return True
+        if isinstance(s, IfStmt):
+            for _, body in s.branches:
+                if _stmts_contain_aoi(body):
+                    return True
+            if _stmts_contain_aoi(s.else_body):
                 return True
     return False
 
@@ -512,10 +753,323 @@ def _extract_st_content(routine_el: Any) -> str:
     return ""
 
 
+def _parse_l5x_datatypes(dt_container: Any) -> dict[str, list[_UDTMember]]:
+    """Parse L5X <DataTypes> UDT definitions."""
+    udts: dict[str, list[_UDTMember]] = {}
+    for dt_el in dt_container:
+        if local_name(dt_el.tag) != "DataType":
+            continue
+        dt_name = dt_el.attrib.get("Name")
+        if not dt_name:
+            continue
+        members: list[_UDTMember] = []
+        for sub in dt_el:
+            if local_name(sub.tag) != "Members":
+                continue
+            for m_el in sub:
+                if local_name(m_el.tag) != "Member":
+                    continue
+                if m_el.attrib.get("Hidden", "").lower() == "true":
+                    continue
+                mname = m_el.attrib.get("Name")
+                mtype = m_el.attrib.get("DataType", "INT")
+                if not mname:
+                    continue
+                mdesc = ""
+                for mc in m_el:
+                    if local_name(mc.tag) == "Description" and mc.text:
+                        mdesc = mc.text.strip()
+                members.append(_UDTMember(name=mname, raw_type=mtype, desc=mdesc))
+        udts[dt_name] = members
+    return udts
+
+
+def _extract_decorated_struct_values(tag_el: Any) -> dict[str, Any]:
+    """Extract dotted member initial values from L5X Decorated <Structure> data."""
+    vals: dict[str, Any] = {}
+
+    def walk_struct(el: Any, prefix: str) -> None:
+        for ch in el:
+            cname = local_name(ch.tag)
+            if cname == "DataValueMember" and "Name" in ch.attrib and "Value" in ch.attrib:
+                key = f"{prefix}.{ch.attrib['Name']}" if prefix else ch.attrib["Name"]
+                vals[key] = parse_scalar(ch.attrib["Value"])
+            elif cname == "StructureMember" and "Name" in ch.attrib:
+                sub_prefix = f"{prefix}.{ch.attrib['Name']}" if prefix else ch.attrib["Name"]
+                walk_struct(ch, sub_prefix)
+
+    for sub in tag_el:
+        if local_name(sub.tag) == "Data":
+            for ch in sub:
+                if local_name(ch.tag) == "Structure":
+                    walk_struct(ch, "")
+    return vals
+
+
+def _expand_udt_tag(
+    base_name: str,
+    dt_name: str,
+    udt_defs: dict[str, list[_UDTMember]],
+    struct_vals: dict[str, Any],
+    variables: dict[str, VarDecl],
+    parent_is_input: bool,
+    parent_is_safety: bool,
+    seen_types: list[str],
+    member_prefix: str = "",
+) -> None:
+    if dt_name in seen_types:
+        chain = " -> ".join(seen_types + [dt_name])
+        raise ParseError(f"circular L5X UDT DataType definition detected: {chain}")
+    for m in udt_defs[dt_name]:
+        full_name = f"{base_name}.{m.name}"
+        rel_path = f"{member_prefix}.{m.name}" if member_prefix else m.name
+        lo, hi, desc_in = _parse_bounds_from_desc(m.desc)
+        is_input = parent_is_input or desc_in
+        is_safety = parent_is_safety or ("[SAFETY]" in m.desc.upper())
+        if m.raw_type in udt_defs:
+            _expand_udt_tag(
+                full_name,
+                m.raw_type,
+                udt_defs,
+                struct_vals,
+                variables,
+                is_input,
+                is_safety,
+                seen_types + [dt_name],
+                rel_path,
+            )
+        else:
+            vtype = _map_plc_type(m.raw_type)
+            init = _coerce_initial(struct_vals.get(rel_path, m.default), vtype)
+            variables[full_name] = VarDecl(
+                name=full_name,
+                var_type=vtype,
+                initial=init,
+                is_input=is_input,
+                is_safety=is_safety,
+                min_val=lo,
+                max_val=hi,
+            )
+
+
+def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
+    """Parse L5X <AddOnInstructionDefinitions> in two passes (headers first, then bodies)."""
+    raw_els: list[tuple[str, Any, tuple[_AOIParam, ...], tuple[tuple[str, VarType, Any, bool], ...]]] = []
+    stubs: dict[str, _AOIDef] = {}
+
+    for aoi_el in aoi_container:
+        if local_name(aoi_el.tag) != "AddOnInstructionDefinition":
+            continue
+        aoi_name = aoi_el.attrib.get("Name")
+        if not aoi_name:
+            continue
+        params: list[_AOIParam] = []
+        local_tags: list[tuple[str, VarType, Any, bool]] = []
+        for sub in aoi_el:
+            sname = local_name(sub.tag)
+            if sname == "Parameters":
+                for p_el in sub:
+                    if local_name(p_el.tag) != "Parameter":
+                        continue
+                    pname = p_el.attrib.get("Name")
+                    if not pname:
+                        continue
+                    usage = p_el.attrib.get("Usage", "Input").strip().lower()
+                    raw_type = p_el.attrib.get("DataType", "BOOL")
+                    pdesc = ""
+                    pdefault: Any = None
+                    for pc in p_el:
+                        pcn = local_name(pc.tag)
+                        if pcn == "Description" and pc.text:
+                            pdesc = pc.text.strip()
+                        elif pcn == "DefaultData" and pc.text and pc.text.strip():
+                            pdefault = parse_scalar(pc.text.strip())
+                    is_safety = "[SAFETY]" in pdesc.upper()
+                    params.append(_AOIParam(name=pname, usage=usage, raw_type=raw_type, default=pdefault, is_safety=is_safety))
+            elif sname == "LocalTags":
+                for lt_el in sub:
+                    if local_name(lt_el.tag) != "LocalTag":
+                        continue
+                    ltname = lt_el.attrib.get("Name")
+                    if not ltname:
+                        continue
+                    vtype = _map_plc_type(lt_el.attrib.get("DataType", "INT"))
+                    ltdesc = ""
+                    ltdefault: Any = _default_for_type(vtype)
+                    for ltc in lt_el:
+                        ltcn = local_name(ltc.tag)
+                        if ltcn == "Description" and ltc.text:
+                            ltdesc = ltc.text.strip()
+                        elif ltcn == "DefaultData" and ltc.text and ltc.text.strip():
+                            ltdefault = _coerce_initial(parse_scalar(ltc.text.strip()), vtype)
+                    local_tags.append((ltname, vtype, ltdefault, "[SAFETY]" in ltdesc.upper()))
+
+        stub = _AOIDef(name=aoi_name, params=tuple(params), local_tags=tuple(local_tags), statements=())
+        stubs[aoi_name.upper()] = stub
+        raw_els.append((aoi_name, aoi_el, tuple(params), tuple(local_tags)))
+
+    aois: dict[str, _AOIDef] = {}
+    for aoi_name, aoi_el, params_t, locals_t in raw_els:
+        stmts: list[Stmt] = []
+        for sub in aoi_el:
+            if local_name(sub.tag) != "Routines":
+                continue
+            chosen = None
+            for r_el in sub:
+                if local_name(r_el.tag) != "Routine":
+                    continue
+                if chosen is None or r_el.attrib.get("Name", "").lower() == "logic":
+                    chosen = r_el
+            if chosen is not None:
+                rtype = chosen.attrib.get("Type", "RLL").upper()
+                if rtype == "RLL":
+                    for el in chosen.iter():
+                        if local_name(el.tag) == "Text" and el.text and el.text.strip():
+                            stmts.extend(parse_rll_rung(el.text.strip(), stubs))
+                elif rtype == "ST":
+                    st_src = _extract_st_content(chosen)
+                    if st_src:
+                        stmts.extend(parse_st_program(st_src))
+        aois[aoi_name.upper()] = _AOIDef(
+            name=aoi_name,
+            params=params_t,
+            local_tags=locals_t,
+            statements=tuple(stmts),
+        )
+    return aois
+
+
+def _collect_fb_names(stmts: tuple[Stmt, ...] | list[Stmt]) -> set[str]:
+    names: set[str] = set()
+    for s in stmts:
+        if isinstance(s, (TonStmt, TofStmt, TpStmt, RTrigStmt, FTrigStmt, SrStmt, RsStmt, CtuStmt, CtdStmt, CtudStmt)):
+            names.add(s.name)
+        elif isinstance(s, IfStmt):
+            for _, body in s.branches:
+                names.update(_collect_fb_names(body))
+            names.update(_collect_fb_names(s.else_body))
+    return names
+
+
+def _inline_aoi_stmts(
+    stmts: list[Stmt] | tuple[Stmt, ...],
+    aoi_defs: dict[str, _AOIDef],
+    variables: dict[str, VarDecl],
+    call_stack: list[str],
+    instance_prefix: str = "",
+) -> list[Stmt]:
+    """Deterministically inline L5X AOI invocations with instance scoping & cycle detection."""
+    out: list[Stmt] = []
+    for s in stmts:
+        if isinstance(s, AoiCallStmt):
+            key = s.aoi_name.upper()
+            if key not in aoi_defs:
+                raise ParseError(f"unresolved AOI definition: {s.aoi_name!r}")
+            aoi = aoi_defs[key]
+            if aoi.name in call_stack:
+                chain = " -> ".join(call_stack + [aoi.name])
+                raise ParseError(f"circular/recursive AOI call detected: {chain}")
+
+            inst_scope = f"{instance_prefix}{s.instance_name}"
+            visible_params = [p for p in aoi.params if p.name not in ("EnableIn", "EnableOut")]
+
+            # Map positional and named args to parameters
+            bound_args: dict[str, Expr] = {}
+            if len(s.args) > len(visible_params):
+                raise ParseError(
+                    f"AOI {aoi.name!r} expects at most {len(visible_params)} argument(s), got {len(s.args)}"
+                )
+            for p, expr in zip(visible_params, s.args):
+                bound_args[p.name] = expr
+            param_by_upper = {p.name.upper(): p.name for p in aoi.params}
+            for k, expr in s.named_args:
+                canonical = param_by_upper.get(k.upper())
+                if canonical is None:
+                    raise ParseError(f"unknown parameter {k!r} on AOI {aoi.name!r}")
+                bound_args[canonical] = expr
+
+            # Build rename map for parameters, local tags, and internal FB instances
+            rename_map: dict[str, str] = {}
+            for p in aoi.params:
+                scoped = f"{inst_scope}.{p.name}"
+                rename_map[p.name] = scoped
+                if scoped not in variables:
+                    vtype = _map_plc_type(p.raw_type)
+                    variables[scoped] = VarDecl(
+                        name=scoped,
+                        var_type=vtype,
+                        initial=_coerce_initial(p.default, vtype),
+                        is_input=False,
+                        is_safety=p.is_safety,
+                    )
+            for lt_name, lt_type, lt_init, lt_safety in aoi.local_tags:
+                scoped = f"{inst_scope}.{lt_name}"
+                rename_map[lt_name] = scoped
+                if scoped not in variables:
+                    variables[scoped] = VarDecl(
+                        name=scoped,
+                        var_type=lt_type,
+                        initial=lt_init,
+                        is_input=False,
+                        is_safety=lt_safety,
+                    )
+            fb_names = _collect_fb_names(aoi.statements)
+            for fb in fb_names:
+                scoped_fb = f"{inst_scope}.{fb}"
+                rename_map[fb] = scoped_fb
+                for suffix in ("_Q", "_DN", "_ACC", "_ET", "_CV", "_QU", "_QD", "_M", "_PREV_IN"):
+                    rename_map[f"{fb}{suffix}"] = f"{scoped_fb}{suffix}"
+
+            # Copy-in inputs & inout parameters
+            expanded: list[Stmt] = []
+            if "EnableIn" in rename_map:
+                expanded.append(AssignStmt(target=rename_map["EnableIn"], expr=s.cond))
+            for p in visible_params:
+                if p.usage in ("input", "inout") and p.name in bound_args:
+                    expanded.append(AssignStmt(target=rename_map[p.name], expr=bound_args[p.name]))
+
+            # Rewrite body references and recursively inline nested AOIs
+            rewritten_body = [_rewrite_stmt_aliases(st, rename_map) for st in aoi.statements]
+            inlined_body = _inline_aoi_stmts(
+                rewritten_body,
+                aoi_defs,
+                variables,
+                call_stack + [aoi.name],
+                instance_prefix=f"{inst_scope}.",
+            )
+            expanded.extend(inlined_body)
+
+            # Copy-out output & inout parameters
+            for p in visible_params:
+                if p.usage in ("output", "inout") and p.name in bound_args:
+                    arg_expr = bound_args[p.name]
+                    if not isinstance(arg_expr, VarExpr):
+                        raise ParseError(
+                            f"AOI {aoi.name!r} {p.usage} parameter {p.name!r} must be bound to a variable"
+                        )
+                    expanded.append(AssignStmt(target=arg_expr.name, expr=VarExpr(rename_map[p.name])))
+
+            if isinstance(s.cond, LitExpr) and s.cond.value is True:
+                out.extend(expanded)
+            else:
+                out.append(IfStmt(branches=((s.cond, tuple(expanded)),)))
+        elif isinstance(s, IfStmt):
+            new_branches = tuple(
+                (cond, tuple(_inline_aoi_stmts(body, aoi_defs, variables, call_stack, instance_prefix)))
+                for cond, body in s.branches
+            )
+            new_else = tuple(_inline_aoi_stmts(s.else_body, aoi_defs, variables, call_stack, instance_prefix))
+            out.append(IfStmt(branches=new_branches, else_body=new_else))
+        else:
+            out.append(s)
+    return out
+
+
 def _parse_l5x_tags_container(
     tags_el: Any,
     variables: dict[str, VarDecl],
     raw_aliases: dict[str, str],
+    udt_defs: dict[str, list[_UDTMember]] | None = None,
 ) -> None:
     """Parse an L5X <Tags> container (controller-scoped or program-scoped)."""
     for tag_el in tags_el:
@@ -528,23 +1082,13 @@ def _parse_l5x_tags_container(
         if alias_for:
             raw_aliases[name] = alias_for.strip()
             continue
-        vtype = _map_plc_type(tag_el.attrib.get("DataType", "INT"))
+
+        raw_dtype = tag_el.attrib.get("DataType", "INT")
         desc = ""
-        val: Any = False if vtype == "BOOL" else (0.0 if vtype == "REAL" else 0)
         for sub in tag_el:
-            sname = local_name(sub.tag)
-            if sname == "Description" and sub.text:
+            if local_name(sub.tag) == "Description" and sub.text:
                 desc = sub.text.strip()
-            elif sname == "Data":
-                for dv in sub.iter():
-                    if local_name(dv.tag) == "DataValue" and "Value" in dv.attrib:
-                        parsed = parse_scalar(dv.attrib["Value"])
-                        if vtype == "BOOL":
-                            val = bool(parsed)
-                        elif vtype == "REAL":
-                            val = float(parsed)
-                        else:
-                            val = int(parsed)
+
         lo, hi, desc_in = _parse_bounds_from_desc(desc)
         usage = tag_el.attrib.get("Usage", "").lower()
         is_input = desc_in or usage == "input"
@@ -552,6 +1096,28 @@ def _parse_l5x_tags_container(
             tag_el.attrib.get("Safety", "").lower() == "true"
             or "[SAFETY]" in desc.upper()
         )
+
+        if udt_defs and raw_dtype in udt_defs:
+            struct_vals = _extract_decorated_struct_values(tag_el)
+            _expand_udt_tag(
+                name,
+                raw_dtype,
+                udt_defs,
+                struct_vals,
+                variables,
+                is_input,
+                is_safety,
+                [],
+            )
+            continue
+
+        vtype = _map_plc_type(raw_dtype)
+        val: Any = _default_for_type(vtype)
+        for sub in tag_el:
+            if local_name(sub.tag) == "Data":
+                for dv in sub.iter():
+                    if local_name(dv.tag) == "DataValue" and "Value" in dv.attrib:
+                        val = _coerce_initial(parse_scalar(dv.attrib["Value"]), vtype)
         variables[name] = VarDecl(
             name=name,
             var_type=vtype,
@@ -587,10 +1153,21 @@ def compile_l5x(
     statements: list[Stmt] = []
     raw_logic: list[str] = []
 
+    # First pass: collect UDT <DataTypes> and <AddOnInstructionDefinitions>
+    udt_defs: dict[str, list[_UDTMember]] = {}
+    aoi_defs: dict[str, _AOIDef] = {}
+    for child in ctrl:
+        cname = local_name(child.tag)
+        if cname == "DataTypes":
+            udt_defs.update(_parse_l5x_datatypes(child))
+        elif cname == "AddOnInstructionDefinitions":
+            aoi_defs.update(_parse_l5x_aois(child))
+
+    # Second pass: parse controller <Tags> and <Programs>
     for child in ctrl:
         cname = local_name(child.tag)
         if cname == "Tags":
-            _parse_l5x_tags_container(child, variables, raw_aliases)
+            _parse_l5x_tags_container(child, variables, raw_aliases, udt_defs)
         elif cname == "Programs":
             for prog in child:
                 if local_name(prog.tag) != "Program":
@@ -602,7 +1179,7 @@ def compile_l5x(
                 for sub in prog:
                     sname = local_name(sub.tag)
                     if sname == "Tags" and include_program_tags:
-                        _parse_l5x_tags_container(sub, variables, raw_aliases)
+                        _parse_l5x_tags_container(sub, variables, raw_aliases, udt_defs)
                     elif sname == "Routines":
                         for idx_r, routine in enumerate(sub):
                             if local_name(routine.tag) != "Routine":
@@ -615,7 +1192,7 @@ def compile_l5x(
                                     if local_name(el.tag) == "Text" and el.text and el.text.strip():
                                         txt = el.text.strip()
                                         raw_logic.append(txt)
-                                        r_stmts.extend(parse_rll_rung(txt))
+                                        r_stmts.extend(parse_rll_rung(txt, aoi_defs))
                             elif rtype == "ST":
                                 st_src = _extract_st_content(routine)
                                 if st_src:
@@ -647,15 +1224,17 @@ def compile_l5x(
         resolved_aliases = _resolve_aliases(raw_aliases)
         statements = [_rewrite_stmt_aliases(st, resolved_aliases) for st in statements]
 
+    if _stmts_contain_aoi(statements):
+        statements = _inline_aoi_stmts(statements, aoi_defs, variables, [])
+
     written, read, inferred = _collect_written_and_read(statements)
     for name in sorted(written | read):
         if name not in variables:
             vt = inferred.get(name, "BOOL")
-            init: bool | int | float = False if vt == "BOOL" else (0.0 if vt == "REAL" else 0)
             variables[name] = VarDecl(
                 name=name,
                 var_type=vt,
-                initial=init,
+                initial=_default_for_type(vt),
                 is_input=(name not in written),
             )
 
@@ -704,16 +1283,10 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
                 elif sname == "initialValue":
                     for iv in sub.iter():
                         if local_name(iv.tag) == "simpleValue" and "value" in iv.attrib:
-                            parsed = parse_scalar(iv.attrib["value"])
-                            val = parsed
+                            val = parse_scalar(iv.attrib["value"])
                 elif sname == "documentation":
                     doc = "".join(sub.itertext()).strip()
-            if vtype == "BOOL":
-                val = bool(val)
-            elif vtype == "REAL":
-                val = float(val)
-            else:
-                val = int(val) if not isinstance(val, bool) else int(val)
+            val = _coerce_initial(val, vtype)
             lo, hi, desc_in = _parse_bounds_from_desc(doc)
             is_safety = "[SAFETY]" in doc.upper()
             variables[vname] = VarDecl(
@@ -733,15 +1306,17 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
                         raw_logic.append(st_src)
                         statements.extend(parse_st_program(st_src))
 
+    if _stmts_contain_aoi(statements):
+        raise ParseError("unsupported ST statement call in PLCopen program")
+
     written, read, inferred = _collect_written_and_read(statements)
     for name in sorted(written | read):
         if name not in variables:
             vt = inferred.get(name, "BOOL")
-            init: bool | int | float = False if vt == "BOOL" else (0.0 if vt == "REAL" else 0)
             variables[name] = VarDecl(
                 name=name,
                 var_type=vt,
-                initial=init,
+                initial=_default_for_type(vt),
                 is_input=(name not in written),
             )
 

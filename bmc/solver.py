@@ -23,14 +23,22 @@ from .ir import (
     AssignStmt,
     BinExpr,
     CallExpr,
+    CtdStmt,
     CtuStmt,
+    CtudStmt,
     Expr,
+    FTrigStmt,
     IfStmt,
     LatchStmt,
     LitExpr,
     PLCProgram,
+    RsStmt,
+    RTrigStmt,
+    SrStmt,
     Stmt,
+    TofStmt,
     TonStmt,
+    TpStmt,
     UnaryExpr,
     VarDecl,
     VarExpr,
@@ -305,6 +313,125 @@ def _exec_stmts(
             cur[acc_name] = next_cv
             cur[f"{st.name}_Q"] = done
             cur[f"{st.name}_DN"] = done
+        elif isinstance(st, TofStmt):
+            in_b = _coerce_to_type(_eval_expr(st.in_expr, cur, ctx), "BOOL", ctx)
+            et_name = f"{st.name}_ET"
+            q_name = f"{st.name}_Q"
+            prev_et = cur[et_name]
+            prev_q = _coerce_to_type(cur[q_name], "BOOL", ctx)
+            pt_val = z3.IntVal(st.pt, ctx=ctx)
+            inc = prev_et + z3.IntVal(1, ctx=ctx)
+            next_et = z3.If(
+                in_b,
+                z3.IntVal(0, ctx=ctx),
+                z3.If(prev_q, z3.If(inc >= pt_val, pt_val, inc), prev_et),
+            )
+            next_q = z3.If(
+                in_b,
+                z3.BoolVal(True, ctx=ctx),
+                z3.If(prev_q, inc < pt_val, z3.BoolVal(False, ctx=ctx)),
+            )
+            cur[et_name] = next_et
+            cur[f"{st.name}_ACC"] = next_et
+            cur[q_name] = next_q
+            cur[f"{st.name}_DN"] = next_q
+        elif isinstance(st, TpStmt):
+            in_b = _coerce_to_type(_eval_expr(st.in_expr, cur, ctx), "BOOL", ctx)
+            et_name = f"{st.name}_ET"
+            q_name = f"{st.name}_Q"
+            prev_in_name = f"{st.name}_PREV_IN"
+            prev_et = cur[et_name]
+            prev_q = _coerce_to_type(cur[q_name], "BOOL", ctx)
+            prev_in = _coerce_to_type(cur[prev_in_name], "BOOL", ctx)
+            pt_val = z3.IntVal(st.pt, ctx=ctx)
+            rising = z3.And(in_b, z3.Not(prev_in))
+            next_et = z3.If(
+                prev_q,
+                z3.If(prev_et < pt_val, prev_et + z3.IntVal(1, ctx=ctx), z3.IntVal(0, ctx=ctx)),
+                z3.If(rising, z3.IntVal(1, ctx=ctx), z3.IntVal(0, ctx=ctx)),
+            )
+            next_q = z3.If(
+                prev_q,
+                prev_et < pt_val,
+                rising,
+            )
+            cur[et_name] = next_et
+            cur[f"{st.name}_ACC"] = next_et
+            cur[q_name] = next_q
+            cur[f"{st.name}_DN"] = next_q
+            cur[prev_in_name] = in_b
+        elif isinstance(st, RTrigStmt):
+            clk_b = _coerce_to_type(_eval_expr(st.clk_expr, cur, ctx), "BOOL", ctx)
+            m_name = f"{st.name}_M"
+            prev_m = _coerce_to_type(cur[m_name], "BOOL", ctx)
+            cur[f"{st.name}_Q"] = z3.And(clk_b, z3.Not(prev_m))
+            cur[m_name] = clk_b
+        elif isinstance(st, FTrigStmt):
+            clk_b = _coerce_to_type(_eval_expr(st.clk_expr, cur, ctx), "BOOL", ctx)
+            m_name = f"{st.name}_M"
+            prev_m = _coerce_to_type(cur[m_name], "BOOL", ctx)
+            cur[f"{st.name}_Q"] = z3.And(z3.Not(clk_b), prev_m)
+            cur[m_name] = clk_b
+        elif isinstance(st, SrStmt):
+            s_b = _coerce_to_type(_eval_expr(st.s_expr, cur, ctx), "BOOL", ctx)
+            r_b = _coerce_to_type(_eval_expr(st.r_expr, cur, ctx), "BOOL", ctx)
+            prev_q = _coerce_to_type(cur[st.name], "BOOL", ctx)
+            next_q = z3.Or(s_b, z3.And(prev_q, z3.Not(r_b)))
+            cur[st.name] = next_q
+            cur[f"{st.name}_Q"] = next_q
+        elif isinstance(st, RsStmt):
+            s_b = _coerce_to_type(_eval_expr(st.s_expr, cur, ctx), "BOOL", ctx)
+            r_b = _coerce_to_type(_eval_expr(st.r_expr, cur, ctx), "BOOL", ctx)
+            prev_q = _coerce_to_type(cur[st.name], "BOOL", ctx)
+            next_q = z3.And(z3.Not(r_b), z3.Or(s_b, prev_q))
+            cur[st.name] = next_q
+            cur[f"{st.name}_Q"] = next_q
+        elif isinstance(st, CtdStmt):
+            cd_b = _coerce_to_type(_eval_expr(st.cd_expr, cur, ctx), "BOOL", ctx)
+            ld_b = _coerce_to_type(_eval_expr(st.ld_expr, cur, ctx), "BOOL", ctx)
+            cv_name = f"{st.name}_CV"
+            prev_cv = cur[cv_name]
+            next_cv = z3.If(
+                ld_b,
+                z3.IntVal(st.pv, ctx=ctx),
+                z3.If(cd_b, prev_cv - z3.IntVal(1, ctx=ctx), prev_cv),
+            )
+            done = next_cv <= z3.IntVal(0, ctx=ctx)
+            cur[cv_name] = next_cv
+            cur[f"{st.name}_ACC"] = next_cv
+            cur[f"{st.name}_Q"] = done
+            cur[f"{st.name}_DN"] = done
+        elif isinstance(st, CtudStmt):
+            cu_b = _coerce_to_type(_eval_expr(st.cu_expr, cur, ctx), "BOOL", ctx)
+            cd_b = _coerce_to_type(_eval_expr(st.cd_expr, cur, ctx), "BOOL", ctx)
+            rst_b = _coerce_to_type(_eval_expr(st.reset_expr, cur, ctx), "BOOL", ctx)
+            ld_b = _coerce_to_type(_eval_expr(st.ld_expr, cur, ctx), "BOOL", ctx)
+            cv_name = f"{st.name}_CV"
+            prev_cv = cur[cv_name]
+            next_cv = z3.If(
+                rst_b,
+                z3.IntVal(0, ctx=ctx),
+                z3.If(
+                    ld_b,
+                    z3.IntVal(st.pv, ctx=ctx),
+                    z3.If(
+                        z3.And(cu_b, z3.Not(cd_b)),
+                        prev_cv + z3.IntVal(1, ctx=ctx),
+                        z3.If(
+                            z3.And(cd_b, z3.Not(cu_b)),
+                            prev_cv - z3.IntVal(1, ctx=ctx),
+                            prev_cv,
+                        ),
+                    ),
+                ),
+            )
+            qu = next_cv >= z3.IntVal(st.pv, ctx=ctx)
+            qd = next_cv <= z3.IntVal(0, ctx=ctx)
+            cur[cv_name] = next_cv
+            cur[f"{st.name}_ACC"] = next_cv
+            cur[f"{st.name}_QU"] = qu
+            cur[f"{st.name}_QD"] = qd
+            cur[f"{st.name}_Q"] = qu
         else:
             raise TypeError(f"unsupported statement node: {type(st).__name__}")
     return cur
@@ -627,6 +754,123 @@ def _exec_stmts_concrete(
             cur[acc_name] = next_cv
             cur[f"{st.name}_Q"] = done
             cur[f"{st.name}_DN"] = done
+        elif isinstance(st, TofStmt):
+            in_b = bool(_eval_expr_concrete(st.in_expr, cur))
+            et_name = f"{st.name}_ET"
+            q_name = f"{st.name}_Q"
+            prev_et = int(cur[et_name])
+            prev_q = bool(cur[q_name])
+            if in_b:
+                next_et = 0
+                next_q = True
+            elif prev_q:
+                inc = prev_et + 1
+                if inc >= st.pt:
+                    next_et = st.pt
+                    next_q = False
+                else:
+                    next_et = inc
+                    next_q = True
+            else:
+                next_et = prev_et
+                next_q = False
+            cur[et_name] = next_et
+            cur[f"{st.name}_ACC"] = next_et
+            cur[q_name] = next_q
+            cur[f"{st.name}_DN"] = next_q
+        elif isinstance(st, TpStmt):
+            in_b = bool(_eval_expr_concrete(st.in_expr, cur))
+            et_name = f"{st.name}_ET"
+            q_name = f"{st.name}_Q"
+            prev_in_name = f"{st.name}_PREV_IN"
+            prev_et = int(cur[et_name])
+            prev_q = bool(cur[q_name])
+            prev_in = bool(cur[prev_in_name])
+            if prev_q:
+                if prev_et < st.pt:
+                    next_et = prev_et + 1
+                    next_q = True
+                else:
+                    next_et = 0
+                    next_q = False
+            else:
+                if in_b and not prev_in:
+                    next_et = 1
+                    next_q = True
+                else:
+                    next_et = 0
+                    next_q = False
+            cur[et_name] = next_et
+            cur[f"{st.name}_ACC"] = next_et
+            cur[q_name] = next_q
+            cur[f"{st.name}_DN"] = next_q
+            cur[prev_in_name] = in_b
+        elif isinstance(st, RTrigStmt):
+            clk_b = bool(_eval_expr_concrete(st.clk_expr, cur))
+            m_name = f"{st.name}_M"
+            prev_m = bool(cur[m_name])
+            cur[f"{st.name}_Q"] = clk_b and (not prev_m)
+            cur[m_name] = clk_b
+        elif isinstance(st, FTrigStmt):
+            clk_b = bool(_eval_expr_concrete(st.clk_expr, cur))
+            m_name = f"{st.name}_M"
+            prev_m = bool(cur[m_name])
+            cur[f"{st.name}_Q"] = (not clk_b) and prev_m
+            cur[m_name] = clk_b
+        elif isinstance(st, SrStmt):
+            s_b = bool(_eval_expr_concrete(st.s_expr, cur))
+            r_b = bool(_eval_expr_concrete(st.r_expr, cur))
+            prev_q = bool(cur[st.name])
+            next_q = s_b or (prev_q and (not r_b))
+            cur[st.name] = next_q
+            cur[f"{st.name}_Q"] = next_q
+        elif isinstance(st, RsStmt):
+            s_b = bool(_eval_expr_concrete(st.s_expr, cur))
+            r_b = bool(_eval_expr_concrete(st.r_expr, cur))
+            prev_q = bool(cur[st.name])
+            next_q = (not r_b) and (s_b or prev_q)
+            cur[st.name] = next_q
+            cur[f"{st.name}_Q"] = next_q
+        elif isinstance(st, CtdStmt):
+            cd_b = bool(_eval_expr_concrete(st.cd_expr, cur))
+            ld_b = bool(_eval_expr_concrete(st.ld_expr, cur))
+            cv_name = f"{st.name}_CV"
+            prev_cv = int(cur[cv_name])
+            if ld_b:
+                next_cv = st.pv
+            elif cd_b:
+                next_cv = prev_cv - 1
+            else:
+                next_cv = prev_cv
+            done = next_cv <= 0
+            cur[cv_name] = next_cv
+            cur[f"{st.name}_ACC"] = next_cv
+            cur[f"{st.name}_Q"] = done
+            cur[f"{st.name}_DN"] = done
+        elif isinstance(st, CtudStmt):
+            cu_b = bool(_eval_expr_concrete(st.cu_expr, cur))
+            cd_b = bool(_eval_expr_concrete(st.cd_expr, cur))
+            rst_b = bool(_eval_expr_concrete(st.reset_expr, cur))
+            ld_b = bool(_eval_expr_concrete(st.ld_expr, cur))
+            cv_name = f"{st.name}_CV"
+            prev_cv = int(cur[cv_name])
+            if rst_b:
+                next_cv = 0
+            elif ld_b:
+                next_cv = st.pv
+            elif cu_b and not cd_b:
+                next_cv = prev_cv + 1
+            elif cd_b and not cu_b:
+                next_cv = prev_cv - 1
+            else:
+                next_cv = prev_cv
+            qu = next_cv >= st.pv
+            qd = next_cv <= 0
+            cur[cv_name] = next_cv
+            cur[f"{st.name}_ACC"] = next_cv
+            cur[f"{st.name}_QU"] = qu
+            cur[f"{st.name}_QD"] = qd
+            cur[f"{st.name}_Q"] = qu
         else:
             raise TypeError(f"unsupported statement node: {type(st).__name__}")
     return cur
