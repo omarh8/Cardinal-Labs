@@ -2,7 +2,7 @@
 from .attest import attest_bmc_result, verify_bmc_attestation
 from .invariants import ALL_ATTACK_CLASSES, AttackClass, SafetyInvariant
 from .ir import PLCProgram, VarDecl, compile_l5x, compile_plc, compile_plcopen, parse_rll_rung, parse_st_program
-from .solver import BMCResult, ScanStep, check_invariant, verify_candidate_trace
+from .solver import BMCResult, ScanStep, check_invariant, replay_trace, verify_candidate_trace
 
 __all__ = [
     "ALL_ATTACK_CLASSES",
@@ -19,6 +19,7 @@ __all__ = [
     "compile_plcopen",
     "parse_rll_rung",
     "parse_st_program",
+    "replay_trace",
     "verify_bmc_attestation",
     "verify_candidate_trace",
 ]

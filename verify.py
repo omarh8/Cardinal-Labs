@@ -432,16 +432,222 @@ CHECKS = (
 )
 
 
-def run_checks(state: dict, baseline: dict, moc_register=None, *,
-               tolerance_s: float | None = None, as_of: datetime | None = None) -> list[dict]:
-    """Run checks with C3 first (weekly drift/MOC headline)."""
-    return [
+def run_checks(
+    state: dict,
+    baseline: dict,
+    moc_register=None,
+    *,
+    tolerance_s: float | None = None,
+    as_of: datetime | None = None,
+    bmc_program: "Path | str | bytes | Any | None" = None,
+    bmc_invariants: "list[Any] | tuple[Any, ...] | None" = None,
+    bmc_max_scans: int = 8,
+    bmc_adaptive: bool = True,
+    bmc_max_adaptive_scans: int = 24,
+    bmc_k_induction: bool = True,
+) -> list[dict]:
+    """Run checks with C3 first (weekly drift/MOC headline), plus optional C5 Z3 BMC."""
+    findings = [
         check_logic_and_setpoint_integrity(state, baseline, moc_register,
                                            tolerance_s=tolerance_s, as_of=as_of),
         check_protocol_write_blocking(state, baseline),
         check_network_write_allowlist(state),
         check_firmware_signing_readiness(state, baseline),
     ]
+    if bmc_program is not None and bmc_invariants is not None:
+        findings.append(
+            check_bmc_formal_safety(
+                bmc_program,
+                bmc_invariants,
+                max_scans=bmc_max_scans,
+                adaptive=bmc_adaptive,
+                max_adaptive_scans=bmc_max_adaptive_scans,
+                k_induction=bmc_k_induction,
+            )
+        )
+    return findings
+
+def check_bmc_formal_safety(
+    program_source: "Path | str | bytes | Any",
+    invariants: "list[Any] | tuple[Any, ...]",
+    *,
+    max_scans: int = 8,
+    adaptive: bool = True,
+    max_adaptive_scans: int = 24,
+    k_induction: bool = True,
+    verify_witness: bool = True,
+) -> dict:
+    """C5 — Formal multi-scan-cycle safety verification via Z3 BMC (defense-only).
+
+    Compiles a Rockwell L5X or PLCopen XML program (or accepts a pre-compiled
+    PLCProgram), checks each SafetyInvariant with incremental Z3 BMC + optional
+    k-induction and adaptive bound deepening, and independently replays every
+    SAT counterexample trace on a concrete Python PLC simulator.
+    """
+    from bmc import PLCProgram, SafetyInvariant, check_invariant, compile_plc, replay_trace
+
+    if isinstance(program_source, PLCProgram):
+        program = program_source
+    else:
+        program = compile_plc(program_source)
+
+    inv_objs: list[SafetyInvariant] = []
+    for idx, inv in enumerate(invariants, start=1):
+        if isinstance(inv, SafetyInvariant):
+            inv_objs.append(inv)
+        elif isinstance(inv, str):
+            inv_objs.append(SafetyInvariant(
+                id=f"INV_CLI_{idx:02d}",
+                attack_class="INTERLOCK_BYPASS",
+                description=f"User safety invariant {idx}",
+                expression=inv,
+            ))
+        else:
+            raise TypeError(f"unsupported invariant type: {type(inv).__name__}")
+
+    if not inv_objs:
+        return {
+            "id": "C5",
+            "name": "Formal multi-scan-cycle safety (Z3 BMC)",
+            "verdict": "ADVISORY",
+            "summary": f"{program.controller_id}: no safety invariants supplied",
+            "evidence": [f"controller={program.controller_id} fmt={program.fmt} sha256={program.source_sha256[:16]}"],
+            "bmc_results": [],
+        }
+
+    bmc_results: list[dict] = []
+    evidence: list[str] = [
+        f"controller={program.controller_id} fmt={program.fmt} "
+        f"vars={len(program.variables)} stmts={len(program.statements)} "
+        f"aliases_resolved={len(program.aliases)} program_sha256={program.source_sha256[:16]}"
+    ]
+    any_sat = False
+    any_unknown = False
+    inductive_count = 0
+    witnesses_verified = 0
+    witnesses_total = 0
+
+    for inv in inv_objs:
+        res = check_invariant(
+            program,
+            inv,
+            max_scans=max_scans,
+            adaptive=adaptive,
+            max_adaptive_scans=max_adaptive_scans,
+            k_induction=k_induction,
+        )
+        entry = res.to_dict()
+        entry["aliases_resolved"] = dict(program.aliases)
+        if res.status == "SAT":
+            any_sat = True
+            witnesses_total += 1
+            replayed = replay_trace(program, inv, res.trace) if verify_witness else None
+            entry["witness_verified"] = replayed
+            if replayed:
+                witnesses_verified += 1
+            evidence.append(
+                f"FAIL {inv.id} ({inv.attack_class}): VULNERABLE at scan {res.violation_scan} "
+                f"(smt2={res.smt2_sha256[:12]}, witness_verified={replayed}, {res.solve_time_ms:.1f}ms)"
+            )
+        elif res.status == "UNSAT":
+            entry["witness_verified"] = None
+            if res.verdict == "SAFE_INDUCTIVE":
+                inductive_count += 1
+                evidence.append(
+                    f"PASS {inv.id} ({inv.attack_class}): SAFE_INDUCTIVE (unbounded k-induction, "
+                    f"smt2={res.smt2_sha256[:12]}, {res.solve_time_ms:.1f}ms)"
+                )
+            else:
+                evidence.append(
+                    f"PASS {inv.id} ({inv.attack_class}): SAFE_BOUNDED up to k={res.max_scans} "
+                    f"(smt2={res.smt2_sha256[:12]}, {res.solve_time_ms:.1f}ms)"
+                )
+        else:
+            any_unknown = True
+            entry["witness_verified"] = None
+            evidence.append(
+                f"UNKNOWN {inv.id} ({inv.attack_class}): solver returned UNKNOWN (k={res.max_scans})"
+            )
+        bmc_results.append(entry)
+
+    if any_sat:
+        verdict = "FAIL"
+        summary = (
+            f"{witnesses_total}/{len(inv_objs)} safety invariant(s) violated "
+            f"(concrete witness replay {witnesses_verified}/{witnesses_total})"
+        )
+    elif any_unknown:
+        verdict = "ADVISORY"
+        summary = f"Z3 BMC returned UNKNOWN on at least one of {len(inv_objs)} invariant(s)"
+    else:
+        verdict = "PASS"
+        summary = (
+            f"{len(inv_objs)}/{len(inv_objs)} safety invariant(s) verified "
+            f"({inductive_count} unbounded k-inductive, {len(inv_objs) - inductive_count} bounded)"
+        )
+
+    return {
+        "id": "C5",
+        "name": "Formal multi-scan-cycle safety (Z3 BMC)",
+        "verdict": verdict,
+        "summary": summary,
+        "evidence": evidence,
+        "bmc_results": bmc_results,
+    }
+
+
+def verify_unified(
+    *,
+    baseline_path: Path,
+    state_path: Path,
+    bmc_program_path: Path | None = None,
+    bmc_invariants: "list[Any] | tuple[Any, ...] | None" = None,
+    register_path: Path | None = None,
+    tolerance_s: float | None = None,
+    bmc_max_scans: int = 8,
+    bmc_adaptive: bool = True,
+    bmc_max_adaptive_scans: int = 24,
+    bmc_k_induction: bool = True,
+    run_label: str = "Unified C1-C5 verification",
+    attestation_out: Path | None = None,
+) -> tuple[list[dict], dict]:
+    """Run unified C1-C4 config/drift checks + C5 Z3 BMC and sign one hybrid PQC attestation."""
+    baseline = load_json(baseline_path)
+    state = load_json(state_path)
+    register = moc.load_register(register_path) if register_path else None
+    findings = run_checks(
+        state,
+        baseline,
+        register,
+        tolerance_s=tolerance_s,
+        bmc_program=bmc_program_path,
+        bmc_invariants=bmc_invariants,
+        bmc_max_scans=bmc_max_scans,
+        bmc_adaptive=bmc_adaptive,
+        bmc_max_adaptive_scans=bmc_max_adaptive_scans,
+        bmc_k_induction=bmc_k_induction,
+    )
+    input_paths = [state_path]
+    if register_path is not None:
+        input_paths.append(register_path)
+    if bmc_program_path is not None:
+        input_paths.append(bmc_program_path)
+    env = make_run_attestation(
+        run_label=run_label,
+        baseline_path=baseline_path,
+        input_paths=input_paths,
+        findings=findings,
+        site_id=state.get("site_id") or baseline.get("site_id", "demo"),
+        controller_id=state.get("controller_id") or baseline.get("controller_id", "PLC-1"),
+        baseline_id=str(baseline.get("baseline_id", "MOC-0001")),
+        baseline_version=str(baseline.get("baseline_version", "1.0")),
+    )
+    verify_envelope(env)
+    if attestation_out is not None:
+        attestation_out.parent.mkdir(parents=True, exist_ok=True)
+        attestation_out.write_text(json.dumps(env, indent=2) + "\n")
+    return findings, env
+
 
 
 def print_weekly_c3_report(label: str, findings: list[dict]) -> None:
@@ -819,12 +1025,28 @@ def main(argv=None) -> int:
     ap.add_argument("--fleet", action="store_true",
                     help="Verify all configs under configs/fleet/ (§6)")
     ap.add_argument("--baseline", default=str(CONFIGS / "golden_baseline.json"))
+    ap.add_argument("--state", default=None,
+                    help="Single state JSON file for unified C1-C5 verification with --bmc-program")
     ap.add_argument("--moc-register", default=str(CONFIGS / "moc_register.json"),
                     help="machine-readable MOC register (JSON); with no register every referenced "
                          "change stays unreconciled. Default: configs/moc_register.json (simulated)")
     ap.add_argument("--moc-tolerance", type=float, default=None,
                     help=f"clock tolerance in seconds for MOC validity windows "
                          f"(default {moc.DEFAULT_TOLERANCE_S:g})")
+    ap.add_argument("--bmc-program", default=None,
+                    help="Path to Rockwell L5X or PLCopen XML export for C5 Z3 BMC formal verification")
+    ap.add_argument("--bmc-invariant", action="append", default=[],
+                    help="ST boolean safety invariant expression for C5 Z3 BMC (repeatable)")
+    ap.add_argument("--bmc-max-scans", type=int, default=8,
+                    help="Base BMC scan-cycle horizon (default: 8)")
+    ap.add_argument("--bmc-max-adaptive-scans", type=int, default=24,
+                    help="Adaptive deepening max scan-cycle horizon (default: 24)")
+    ap.add_argument("--no-bmc-adaptive", action="store_true",
+                    help="Disable adaptive bound deepening beyond --bmc-max-scans")
+    ap.add_argument("--no-bmc-k-induction", action="store_true",
+                    help="Disable k-induction unbounded safety proofs")
+    ap.add_argument("--attestation-out", default=None,
+                    help="Output path for unified hybrid-signed .intoto.json attestation")
     args = ap.parse_args(argv)
     baseline_path = Path(args.baseline)
     reg = Path(args.moc_register)
@@ -832,6 +1054,26 @@ def main(argv=None) -> int:
     if register_path is None:
         print(f"warning: MOC register {reg} not found; referenced changes cannot be reconciled",
               file=sys.stderr)
+    if args.bmc_program:
+        state_path = Path(args.state) if args.state else (CONFIGS / "state_after.json")
+        out_path = Path(args.attestation_out) if args.attestation_out else (ATTEST / "unified_bmc.intoto.json")
+        findings, _env = verify_unified(
+            baseline_path=baseline_path,
+            state_path=state_path,
+            bmc_program_path=Path(args.bmc_program),
+            bmc_invariants=args.bmc_invariant,
+            register_path=register_path,
+            tolerance_s=args.moc_tolerance,
+            bmc_max_scans=args.bmc_max_scans,
+            bmc_adaptive=not args.no_bmc_adaptive,
+            bmc_max_adaptive_scans=args.bmc_max_adaptive_scans,
+            bmc_k_induction=not args.no_bmc_k_induction,
+            attestation_out=out_path,
+        )
+        for f in findings:
+            print(f"  {f['verdict']:9} {f['id']} {f['name']}: {f['summary']}")
+        print(f"unified attestation: {out_path}")
+        return 0
     if args.fleet:
         return run_fleet(baseline_path, register_path, args.moc_tolerance)
     return run_dual(baseline_path, register_path, args.moc_tolerance)

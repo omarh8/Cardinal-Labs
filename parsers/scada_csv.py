@@ -35,13 +35,22 @@ def _read_rows(source: str | Path) -> tuple[list[str], list[dict]]:
         text = source
     else:
         raise ParseError(f"unsupported CSV input type: {type(source).__name__}")
+    if "\x00" in text:
+        raise ParseError("CSV input contains NUL byte")
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     if len(lines) < 2:
         raise ParseError("CSV must contain a header row and at least one data row")
-    reader = csv.DictReader(io.StringIO("\n".join(lines)))
-    if not reader.fieldnames:
+    header_row = next(csv.reader(io.StringIO(lines[0])))
+    headers = [h.strip() for h in header_row if h is not None]
+    if not headers:
         raise ParseError("CSV has no header columns")
-    headers = [h.strip() for h in reader.fieldnames if h is not None]
+    seen_headers: set[str] = set()
+    for h in headers:
+        key = h.lower()
+        if key in seen_headers:
+            raise ParseError(f"duplicate CSV column header detected: {h!r}")
+        seen_headers.add(key)
+    reader = csv.DictReader(io.StringIO("\n".join(lines)))
     rows = []
     for raw_row in reader:
         rows.append({k.strip(): (v.strip() if isinstance(v, str) else v)
