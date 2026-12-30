@@ -6,7 +6,7 @@
 
 # Cardinal Labs — Cardinal Verifier (defense-only, read-only)
 
-**Cardinal Labs** — Apache License 2.0 · `main` (after the `v0.7.2-defense` release)
+**Cardinal Labs** — Apache License 2.0 · [`v0.9.0-defense`](https://github.com/omarh8/Cardinal-Labs/releases/tag/v0.9.0-defense)
 
 ## Verify this repository with one command
 
@@ -24,8 +24,8 @@ Expected result on `main`: **144/144 tests passing** (120 in `tests/` and 24 in
 expected Z3 verdicts. The 60-case result is a deterministic checker
 consistency check, not a trained-model or field result (see
 [Z3 bounded model checking](#z3-multi-scan-bounded-model-checking-bmc)).
-The Z3 checker was added on `main` in commit `dd021a0`, after the
-`v0.7.2-defense` tag, so run this on `main` rather than on that tag. The
+The Z3 checker and the Modbus/DNP3 register-map verifier are included in the
+`v0.9.0-defense` tag. Use `main` for the latest changes. The
 systems profiler is separate: `.v/bin/python benchmark/systems_bench.py`.
 
 Full documentation: [cardinallab.io/docs](https://cardinallab.io/docs) ·
@@ -100,7 +100,7 @@ devices, networks or production systems.
 ## Where this repository fits
 
 This repository is the **first beachhead**: the open-source, defense-only,
-read-only **deterministic OT/ICS verifier** (`v0.7.2-defense`). It does four
+read-only **deterministic OT/ICS verifier** (`v0.9.0-defense`). It does four
 things to exported controller state: **Export, Compare, Reconcile, Attest**.
 It compares a simulated plant's exported state to an approved baseline,
 reconciles each difference against the management-of-change (MOC) register,
@@ -118,8 +118,9 @@ It is the piece of the plan that exists today, and it is meant to serve as:
 
 | Item | Status |
 |---|---|
-| OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.7.2-defense`) |
-| Z3 multi-scan bounded model checker ([`bmc/`](bmc/)) and 60-case synthetic suite | **Implemented** on `main` (commit `dd021a0`). Checks supplied safety invariants over a bounded number of scan cycles |
+| OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.9.0-defense`) |
+| Z3 multi-scan bounded model checker ([`bmc/`](bmc/)) and 60-case synthetic suite | **Implemented and shipped** in this repository (`v0.9.0-defense`) as optional Check C5. Checks supplied safety invariants over multiple scan cycles |
+| Modbus/DNP3 register-map verifier ([`parsers/register_map.py`](parsers/register_map.py)) | **Implemented and shipped** in this repository (`v0.9.0-defense`) as optional Check C6 |
 | Cardinal-Bench synthetic benchmark | **Implemented** (see limits below) |
 | `+1` / `-1` / `0` reward interface | **Implemented** as the RLVR reward environment in [`rlvr/`](rlvr/README.md), backed by the shipped verifier; includes a CPU loop smoke test and a GPU-ready GRPO training and ablation harness |
 | Cybersecurity foundation model | **In design and development. Not yet trained.** No weights, checkpoints or model results exist or are claimed |
@@ -173,7 +174,7 @@ The model **proposes**; the verifier **decides**.
 | **Coverage of every weakness** | A defender must cover every weakness, so coverage depends on systematic, extensible checks: check catalogs, read-only vendor adapters that map each vendor's exports into one representation, and a library of de-identified drift patterns. |
 
 **Honest limits.** This is a design, not a result. Only the OT/ICS verifier
-(`v0.7.2-defense`), the Z3 bounded model checker (`bmc/`), the hybrid
+(`v0.9.0-defense`), the Z3 bounded model checker (`bmc/`), the hybrid
 attestation format, the RLVR reward environment and harness (`rlvr/`) and the
 scoping exist. The
 model, the synthetic data factories, the vendor
@@ -227,8 +228,8 @@ positioning rests on three structural differences:
 | **2. Deterministic, read-only proof with trained abstention** | Probabilistic model output, oriented toward finding and validating vulnerabilities. | The verifier decides questions about exported state from explicit predicates, never writes to or commands the monitored system, and seals each run as a hybrid Ed25519 + ML-DSA-65 attestation a third party can verify offline. The model is meant to be trained with verifiable rewards (`+1` / `-1` / `0`) so that it abstains when evidence is missing, and only verifier-confirmed claims reach a signed report. The verifier and reward environment are **shipped**; the abstention-trained model is **not trained**. |
 | **3. Zero-token pre-filtering and owned weights** | Usage is billed per token (Titanium: $6 input / $30 output per million), which is costly for continuous checks over large volumes of security telemetry. | `verify.py` and the L5X, PLCopen and SCADA CSV parsers are **designed** to settle most routine checks at zero tokens before any model inference, with owned weights for the slice that needs reasoning. The share filtered is a design target, not a measured production result. |
 
-**Shipped today:** the OT/ICS verifier (`v0.7.2-defense`), the Z3 bounded
-model checker (`bmc/`, on `main`), the hybrid
+**Shipped today:** the OT/ICS verifier (`v0.9.0-defense`), the Z3 bounded
+model checker (`bmc/`), the Modbus/DNP3 register-map verifier, the hybrid
 attestation format, the industrial export parsers, Cardinal-Bench and the
 adversarial benchmark, and the RLVR reward environment and harness.
 **In development:** the owned 8B weights and an air-gapped deployment
