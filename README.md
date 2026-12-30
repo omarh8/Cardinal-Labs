@@ -1,16 +1,26 @@
 # Cardinal Labs — Cardinal Verifier (defense-only, read-only)
 
-**Cardinal Labs** — Apache License 2.0 · `v0.7.2-defense`
+**Cardinal Labs** — Apache License 2.0 · `main` (after the `v0.7.2-defense` release)
 
-## Verify this repository in 30 seconds
+## Verify this repository with one command
 
 Anyone can independently check what this repository ships from a fresh
-checkout. Expected result: **113/113 tests passing** on `main` and on the
-`v0.7.2-defense` release tag, followed by the reproducible systems benchmark.
+checkout. This command creates a clean virtual environment, installs the
+dependencies and `pytest`, runs the full test suite and then runs the 60-case
+Z3 benchmark on CPU:
 
 ```bash
-git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && pytest -v && python3 benchmark/systems_bench.py
+git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && python3 -m venv .v && .v/bin/pip install -r requirements.txt pytest && .v/bin/pytest -q && .v/bin/python benchmark/murder_board.py
 ```
+
+Expected result on `main`: **124/124 tests passing** (102 in `tests/` and 22 in
+`benchmark/tests/`) and 60/60 self-authored synthetic cases matching their
+expected Z3 verdicts. The 60-case result is a deterministic checker
+consistency check, not a trained-model or field result (see
+[Z3 bounded model checking](#z3-multi-scan-bounded-model-checking-bmc)).
+The Z3 checker was added on `main` in commit `dd021a0`, after the
+`v0.7.2-defense` tag, so run this on `main` rather than on that tag. The
+systems profiler is separate: `.v/bin/python benchmark/systems_bench.py`.
 
 Full documentation: [cardinallab.io/docs](https://cardinallab.io/docs) ·
 [Core Research Agenda](https://cardinallab.io/docs#research-agenda) ·
@@ -41,7 +51,8 @@ Cardinal Labs invests seriously in **reinforcement learning and RLVR
 research as a first-class core research pillar from day one**, rather than
 treating RL as merely a later feature. The RLVR reward environment in
 [`rlvr/`](rlvr/README.md) is the shipped starting point of that pillar: it
-turns deterministic verifier verdicts into `+1` / `-1` / `0` rewards. It is
+turns deterministic verifier verdicts into `+1` / `-1` / `0` rewards (the Z3
+reward also has a configurable `+0.25` partial credit, described below). It is
 harness code only; no RLVR-trained weights are shipped or claimed.
 
 This agenda is a research direction, not a result. The compact 8B
@@ -102,6 +113,7 @@ It is the piece of the plan that exists today, and it is meant to serve as:
 | Item | Status |
 |---|---|
 | OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.7.2-defense`) |
+| Z3 multi-scan bounded model checker ([`bmc/`](bmc/)) and 60-case synthetic suite | **Implemented** on `main` (commit `dd021a0`). Checks supplied safety invariants over a bounded number of scan cycles |
 | Cardinal-Bench synthetic benchmark | **Implemented** (see limits below) |
 | `+1` / `-1` / `0` reward interface | **Implemented** as the RLVR reward environment in [`rlvr/`](rlvr/README.md), backed by the shipped verifier; includes a CPU loop smoke test and a GPU-ready GRPO training and ablation harness |
 | Cybersecurity foundation model | **In design and development. Not yet trained.** No weights, checkpoints or model results exist or are claimed |
@@ -111,7 +123,7 @@ This repository contains **no trained model, no weights and no model results**; 
 claims customers, field deployments, partnerships or compliance
 certification.
 
-### Honest limits of v0.7.2
+### Honest limits of the current code
 
 - **The benchmark data is synthetic.** Cardinal-Bench results say nothing
   about real plants.
@@ -125,6 +137,9 @@ certification.
 - **2 of 90 unauthorized-but-referenced changes are still falsely reconciled**
   on Cardinal-Bench: changes made 86 s and 129 s after the record's expiry,
   which fall inside the default 600 s clock tolerance.
+- **The 60-case Z3 suite is self-authored and synthetic.** Each case supplies
+  its own safety invariant, and "safe" means no violation within 8 scan
+  cycles. No model is involved in the Z3 row.
 
 ---
 
@@ -152,8 +167,9 @@ The model **proposes**; the verifier **decides**.
 | **Coverage of every weakness** | A defender must cover every weakness, so coverage depends on systematic, extensible checks: check catalogs, read-only vendor adapters that map each vendor's exports into one representation, and a library of de-identified drift patterns. |
 
 **Honest limits.** This is a design, not a result. Only the OT/ICS verifier
-(`v0.7.2-defense`), the hybrid attestation format, the RLVR reward
-environment and harness (`rlvr/`) and the scoping exist. The
+(`v0.7.2-defense`), the Z3 bounded model checker (`bmc/`), the hybrid
+attestation format, the RLVR reward environment and harness (`rlvr/`) and the
+scoping exist. The
 model, the synthetic data factories, the vendor
 adapters, the drift library and the verifiers for other domains are not
 built. The verifier has run on simulated data only.
@@ -205,7 +221,8 @@ positioning rests on three structural differences:
 | **2. Deterministic, read-only proof with trained abstention** | Probabilistic model output, oriented toward finding and validating vulnerabilities. | The verifier decides questions about exported state from explicit predicates, never writes to or commands the monitored system, and seals each run as a hybrid Ed25519 + ML-DSA-65 attestation a third party can verify offline. The model is meant to be trained with verifiable rewards (`+1` / `-1` / `0`) so that it abstains when evidence is missing, and only verifier-confirmed claims reach a signed report. The verifier and reward environment are **shipped**; the abstention-trained model is **not trained**. |
 | **3. Zero-token pre-filtering and owned weights** | Usage is billed per token (Titanium: $6 input / $30 output per million), which is costly for continuous checks over large volumes of security telemetry. | `verify.py` and the L5X, PLCopen and SCADA CSV parsers are **designed** to settle most routine checks at zero tokens before any model inference, with owned weights for the slice that needs reasoning. The share filtered is a design target, not a measured production result. |
 
-**Shipped today:** the OT/ICS verifier (`v0.7.2-defense`), the hybrid
+**Shipped today:** the OT/ICS verifier (`v0.7.2-defense`), the Z3 bounded
+model checker (`bmc/`, on `main`), the hybrid
 attestation format, the industrial export parsers, Cardinal-Bench and the
 adversarial benchmark, and the RLVR reward environment and harness.
 **In development:** the owned 8B weights and an air-gapped deployment
@@ -217,10 +234,12 @@ vendor's product. The open/proprietary split below is unchanged.
 
 | Open source (Apache-2.0) | Proprietary (not in this repository) |
 |---|---|
-| Deterministic verifier | Model weights and training pipeline |
+| Deterministic verifier (`verify.py`) and Z3 bounded model checker (`bmc/`) | Model weights and training pipeline |
 | RLVR reward environment and training/ablation harness (`rlvr/`) | Trained RLVR/SFT weights, checkpoints, training runs and model evaluations |
 | Check definitions | Synthetic data factories |
-| Ed25519 + ML-DSA-65 cryptographic attestation format | Vendor adapters, drift library, fleet management, reporting, customer data |
+| Ed25519 + ML-DSA-65 cryptographic attestation format | Vendor adapters, drift library, fleet management, reporting |
+
+Customer data stays with the customer.
 
 ### Where engineers can run it
 
@@ -296,12 +315,12 @@ Headline, on synthetic data only: the C3 reconciliation released in v0.7.0
 accepted any non-empty MOC reference, so it judged all 90
 unauthorized-but-referenced changes approved (and rejected 50 of 150 authorized
 ones); the reference reconciliation judged 1 of 90 approved, with residual
-errors traced to controller clock offset. **v0.7.1 fixes C3** (next section).
+errors traced to controller clock offset. **v0.7.1 fixed C3** (next section).
 See the benchmark README for the full results and limitations.
 
-## C3 MOC reconciliation fix (new in v0.7.1)
+## C3 MOC reconciliation fix (introduced in v0.7.1)
 
-Cardinal-Bench showed that C3 in v0.5.0 to v0.7.0 treated a change as approved
+Cardinal-Bench showed that C3 in releases before v0.7.1 treated a change as approved
 whenever the change-log entry's `moc` field was non-empty. From v0.7.1 a change
 is reconciled only when it resolves to a real record in a machine-readable MOC
 register ([`moc.py`](moc.py), `configs/moc_register.json` for the demo):
@@ -383,11 +402,49 @@ trained weights**: no RLVR or SFT training run, checkpoint or model
 evaluation is included or claimed. Generated episodes are synthetic
 Cardinal-Bench cases.
 
+## Z3 multi-scan bounded model checking (`bmc/`)
+
+[`bmc/`](bmc/) is a separate checker from the C1–C4 rules in `verify.py`.
+`verify.py` compares exported state with an approved baseline. `bmc/` asks
+whether exported PLC logic can violate a supplied safety invariant within a
+bounded number of scan cycles. It reads exported files only.
+
+| Module | What it does |
+|---|---|
+| `bmc/ir.py` | Compiles a supported subset of Rockwell L5X (Structured Text and ladder) and PLCopen XML (Structured Text) into a scan-cycle IR, reusing the XXE-safe XML parser |
+| `bmc/invariants.py` | Defines a supplied `SafetyInvariant` and five fault classes |
+| `bmc/solver.py` | Unrolls the program in Z3 with incremental deepening. Returns `SAT` with a shortest counterexample trace, `UNSAT` (no violation within the bound, 8 cycles by default) or `UNKNOWN`. Also replays a candidate input trace |
+| `bmc/attest.py` | Seals the result, with SHA-256 digests of the program and the SMT-LIB2 query, in the hybrid Ed25519 + ML-DSA-65 attestation |
+
+The 1,660-LOC trusted computing base and the 33.37 µs figure cover the
+`verify.py` rule engine and its supporting files, not `bmc/`.
+
+**60-case suite** (`benchmark/adversarial_bmc_suite.py`, run by
+`benchmark/murder_board.py`): 60 self-authored synthetic PLC cases (30 L5X,
+30 PLCopen; 12 per fault class), each with its safety invariant supplied. Z3
+finds a counterexample in all 36 faulty cases and none within 8 scan cycles in
+the 24 safe controls. This 60/60 result is a deterministic checker consistency
+check. It is not a trained-model result or a field result. Latency depends on
+the machine. Frontier-API and local-model rows are skipped unless you opt in
+with `--frontier` or `--local-model`.
+
+**Z3 reward and self-play harness.** `rlvr/self_play.py` generates synthetic
+PLC episodes in three difficulty tiers and labels each with Z3.
+`rlvr/z3_reward.py` scores a candidate answer: `+1` for a correct verdict (on
+a faulty case, with the right class and a trace Z3 confirms), `-1` for a wrong
+verdict or a wrong class with an invalid trace, and `0` for abstention or
+unparseable output. By default a correct verdict and class without a valid
+trace earns `+0.25`; `--strict-binary` sets that to `0`.
+
+```bash
+.v/bin/python -m rlvr.run_selfplay_grpo --dry-run-cpu   # generation and scoring only, no training
+```
+
 ## Adversarial benchmark (`benchmark/adversarial_eval.py`)
 
 On Cardinal-Bench v1 (85,500 synthetic snapshots), the shipped C3 check and the
 Appendix L reference predicate (`reference_c7.py`) agreed on every snapshot.
-`benchmark/adversarial_eval.py` adds 24 independently crafted synthetic OT/ICS
+`benchmark/adversarial_eval.py` adds 24 separately crafted synthetic OT/ICS
 cases targeting failure modes that `verify.py` + `moc.py` enforce and
 `reference_c7.py` omits or mishandles (tampered post-seal MOC digests, missing
 approvers, retroactive approvals, `moc` citing an RIK record, truthy
@@ -435,7 +492,7 @@ Ed25519 AND ML-DSA-65 policy and verification procedure.
 [`spec/test-vectors/`](spec/test-vectors/) holds 13 vectors produced and checked
 by this verifier with **test-only** keys derived from published seeds.
 
-## Earlier walkthrough (v0.5.1)
+## Earlier walkthrough
 
 ![Demo walkthrough (~40s)](docs/demo-walkthrough.gif)
 
@@ -498,6 +555,7 @@ privates), runtime-generated, never committed.
 cryptography>=42,<47
 dilithium-py==1.5.1
 rfc8785==0.1.4
+z3-solver>=4.13,<6
 ```
 
 ```bash
@@ -533,7 +591,7 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 - [docs/SYSTEMS_ARCHITECTURE.md](docs/SYSTEMS_ARCHITECTURE.md) — TCB LOC breakdown (`1,660` code LOC), DSSE/Merkle byte layouts, failure modes, and measured benchmarks (`33.37 µs` p50 single-PLC `C1–C4`, `38,705.8 PLCs/sec` at `N=10,000`)
 - [merkle_log.py](merkle_log.py) — RFC 6962 SHA-256 Merkle attestation log (`0x00`/`0x01` domain-separated, `448 B` inclusion proof & `12.40 µs` p50 verify at `N=10,000`)
 - [benchmark/systems_bench.py](benchmark/systems_bench.py) — reproducible latency, fleet scaling, parser MB/s, and Ed25519/ML-DSA-65 crypto budget profiler ([results](benchmark/systems_bench_results.json))
-- [tests/test_determinism_fuzz.py](tests/test_determinism_fuzz.py) & [spec/canonical_vectors.json](spec/canonical_vectors.json) — golden RFC 8785 JCS / DSSE PAE vectors, 200-case key-order invariance fuzzing, 1-bit tamper soundness, XXE hardening, and zero-network guard (`113/113` tests passing)
+- [tests/test_determinism_fuzz.py](tests/test_determinism_fuzz.py) & [spec/canonical_vectors.json](spec/canonical_vectors.json) — golden RFC 8785 JCS / DSSE PAE vectors, 200-case key-order invariance fuzzing, 1-bit tamper soundness, XXE hardening, and zero-network guard (part of the `124/124` passing tests on `main`)
 - [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) — short operator-facing walkthrough (C3 first)
 - [docs/sample-weekly-drift-report.pdf](docs/sample-weekly-drift-report.pdf) — sample weekly C3 report (Site B)
 - [docs/demo-story.gif](docs/demo-story.gif) — `./demo` narrated story (baseline → change → detect → attest → tamper)
@@ -544,7 +602,7 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 ## Limitations
 
 - Simulated plant/firmware only; no hardware-in-the-loop.
-- No attacker tooling; read-only JSON inputs.
+- No attacker tooling; read-only exported inputs.
 - Demo signing keys only — not a production trust root.
 - No sales, pricing, customers, or compliance certification claims.
 
