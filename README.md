@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/cardinal-logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/brand/cardinal-logo-light.svg">
+  <img alt="Cardinal Labs" src="assets/brand/cardinal-logo-light.svg" width="260">
+</picture>
+
 # Cardinal Labs — Cardinal Verifier (defense-only, read-only)
 
 **Cardinal Labs** — Apache License 2.0 · `main` (after the `v0.7.2-defense` release)
