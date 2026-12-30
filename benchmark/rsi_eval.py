@@ -1,13 +1,13 @@
 """Closed-Loop Adversarial Evaluation Runner (Baseline vs. Upgraded Verifier).
 
-Evaluates both the 60-case OT/ICS Murder Board and the 24-case Hard Adversarial
-BMC Suite + 8-case Parser Stress Suite side-by-side:
-  - Baseline: fixed k=8 horizon, no alias resolution, no program-scoped tags,
-    no k-induction, no adaptive bound deepening.
-  - Upgraded: incremental O(k) Z3 BMC, transitive L5X AliasFor resolution,
-    program-scoped & POU-local tag extraction, sound k-induction proofs,
-    adaptive bound deepening (up to k=24), and solver-independent concrete
-    Python witness replay verification on every SAT counterexample.
+Evaluates all three suites side-by-side:
+  1. Murder Board (60 cases) — classic OT/ICS multi-scan attacks & safe controls.
+  2. Cycle-1 Hard Adversarial (24 BMC + 8 Parser Stress) — deep-cycle > k=8,
+     transitive L5X AliasFor chains, program-scoped tags, PLCopen/CSV stress.
+  3. Cycle-2 ST / JSR / Analog / Rate-of-Change (24 BMC + 8 JSR & Register-Map
+     Stress) — IEC 61131-3 CASE/MIN/MAX/LIMIT/ABS/SEL, multi-routine L5X JSR
+     call graphs, PID integrator windup, PREV(var) slew-rate invariants, and
+     Modbus/DNP3 register-map integrity verification.
 
 100% local, deterministic, $0 cost, zero fabricated metrics.
 """
@@ -26,10 +26,12 @@ if str(ROOT) not in sys.path:
 
 from benchmark.adversarial_bmc_suite import build_adversarial_bmc_suite
 from benchmark.adversarial_gen import build_hard_adversarial_suite, build_parser_stress_suite
+from benchmark.cycle2_gen import build_cycle2_bmc_suite, build_cycle2_stress_suite
 from bmc import check_invariant, compile_plc, replay_trace
 from parsers.common import ParseError
 from parsers.l5x import parse_l5x_state
 from parsers.plcopen import parse_plcopen_state
+from parsers.register_map import verify_register_map
 from parsers.scada_csv import parse_scada_csv_state
 
 
@@ -38,6 +40,7 @@ def _eval_bmc_cases(
     *,
     resolve_aliases: bool,
     include_program_tags: bool,
+    resolve_jsr: bool = True,
     max_scans: int,
     adaptive: bool,
     max_adaptive_scans: int,
@@ -56,6 +59,7 @@ def _eval_bmc_cases(
             c.xml_source,
             resolve_aliases=resolve_aliases,
             include_program_tags=include_program_tags,
+            resolve_jsr=resolve_jsr,
         )
         res = check_invariant(
             prog,
@@ -160,9 +164,47 @@ def _eval_parser_stress() -> dict[str, Any]:
     }
 
 
+def _eval_cycle2_stress() -> dict[str, Any]:
+    cases = build_cycle2_stress_suite()
+    passed = 0
+    failures: list[str] = []
+    t0 = time.perf_counter()
+
+    for s in cases:
+        ok = False
+        try:
+            if s.kind == "jsr_parse_error":
+                try:
+                    compile_plc(s.payload)
+                except ParseError:
+                    ok = True
+            elif s.kind == "register_map_fail":
+                rep = verify_register_map(s.payload)
+                codes = {i["code"] for i in rep["issues"]}
+                ok = (rep["verdict"] == "FAIL") and (s.expected_issue_code in codes)
+            elif s.kind == "register_map_pass":
+                rep = verify_register_map(s.payload)
+                ok = (rep["verdict"] == "PASS") and (len(rep["issues"]) == 0)
+        except Exception:
+            ok = False
+
+        if ok:
+            passed += 1
+        else:
+            failures.append(s.case_id)
+
+    return {
+        "passed": passed,
+        "total": len(cases),
+        "failures": failures,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
 def run_rsi_eval() -> dict[str, Any]:
     mb_cases = build_adversarial_bmc_suite()
     hard_cases = build_hard_adversarial_suite()
+    cycle2_cases = build_cycle2_bmc_suite()
 
     murder_board_upgraded = _eval_bmc_cases(
         mb_cases,
@@ -191,13 +233,26 @@ def run_rsi_eval() -> dict[str, Any]:
         max_adaptive_scans=24,
         k_induction=True,
     )
+    cycle2_upgraded = _eval_bmc_cases(
+        cycle2_cases,
+        resolve_aliases=True,
+        include_program_tags=True,
+        resolve_jsr=True,
+        max_scans=8,
+        adaptive=True,
+        max_adaptive_scans=24,
+        k_induction=True,
+    )
     parser_stress = _eval_parser_stress()
+    cycle2_stress = _eval_cycle2_stress()
 
     return {
         "murder_board_60": murder_board_upgraded,
         "hard_adversarial_baseline": hard_baseline,
         "hard_adversarial_upgraded": hard_upgraded,
+        "cycle2_st_jsr_analog_upgraded": cycle2_upgraded,
         "parser_stress": parser_stress,
+        "cycle2_stress_and_register_map": cycle2_stress,
     }
 
 
@@ -214,35 +269,47 @@ def main(argv: list[str] | None = None) -> int:
     mb = report["murder_board_60"]
     hb = report["hard_adversarial_baseline"]
     hu = report["hard_adversarial_upgraded"]
+    c2 = report["cycle2_st_jsr_analog_upgraded"]
     ps = report["parser_stress"]
+    c2s = report["cycle2_stress_and_register_map"]
 
-    print("=" * 108)
-    print("CARDINAL LABS — CLOSED-LOOP ADVERSARIAL EVALUATION (BASELINE vs. UPGRADED VERIFIER)")
-    print("=" * 108)
-    print(f"{'Suite / Configuration':<38} {'Prec':>7} {'Rec':>7} {'DeepRec':>8} {'FPR':>7} {'k-Ind':>7} {'Witness':>9} {'Time ms':>9}")
-    print("-" * 108)
+    print("=" * 112)
+    print("CARDINAL LABS — CLOSED-LOOP ADVERSARIAL EVALUATION (MURDER BOARD + CYCLE 1 + CYCLE 2)")
+    print("=" * 112)
+    print(f"{'Suite / Configuration':<42} {'Prec':>7} {'Rec':>7} {'DeepRec':>8} {'FPR':>7} {'k-Ind':>7} {'Witness':>9} {'Time ms':>9}")
+    print("-" * 112)
     print(
-        f"{'Murder Board (60 cases, Upgraded)':<38} "
+        f"{'Murder Board (60 cases, Upgraded)':<42} "
         f"{mb['precision']:>6.1f}% {mb['recall']:>6.1f}% {'n/a':>8} {mb['fpr']:>6.1f}% "
         f"{mb['inductive_proofs']:>3}/{mb['safe_controls']:<3} "
         f"{mb['witness_verified']:>4}/{mb['witness_total']:<4} {mb['elapsed_ms']:>9.1f}"
     )
     print(
-        f"{'Hard Adversarial (24 cases, Baseline)':<38} "
+        f"{'Cycle-1 Hard Adversarial (24, Baseline)':<42} "
         f"{hb['precision']:>6.1f}% {hb['recall']:>6.1f}% {hb['deep_cycle_recall']:>7.1f}% {hb['fpr']:>6.1f}% "
         f"{hb['inductive_proofs']:>3}/{hb['safe_controls']:<3} "
         f"{hb['witness_verified']:>4}/{hb['witness_total']:<4} {hb['elapsed_ms']:>9.1f}"
     )
     print(
-        f"{'Hard Adversarial (24 cases, Upgraded)':<38} "
+        f"{'Cycle-1 Hard Adversarial (24, Upgraded)':<42} "
         f"{hu['precision']:>6.1f}% {hu['recall']:>6.1f}% {hu['deep_cycle_recall']:>7.1f}% {hu['fpr']:>6.1f}% "
         f"{hu['inductive_proofs']:>3}/{hu['safe_controls']:<3} "
         f"{hu['witness_verified']:>4}/{hu['witness_total']:<4} {hu['elapsed_ms']:>9.1f}"
     )
-    print("-" * 108)
     print(
-        f"Adversarial Parser & Integrity Stress: {ps['passed']}/{ps['total']} passed ({ps['elapsed_ms']:.1f} ms) "
+        f"{'Cycle-2 ST/JSR/Analog/ROC (24, Upgraded)':<42} "
+        f"{c2['precision']:>6.1f}% {c2['recall']:>6.1f}% {'n/a':>8} {c2['fpr']:>6.1f}% "
+        f"{c2['inductive_proofs']:>3}/{c2['safe_controls']:<3} "
+        f"{c2['witness_verified']:>4}/{c2['witness_total']:<4} {c2['elapsed_ms']:>9.1f}"
+    )
+    print("-" * 112)
+    print(
+        f"Cycle-1 Parser & Integrity Stress:         {ps['passed']}/{ps['total']} passed ({ps['elapsed_ms']:.1f} ms) "
         f"| Failures: {ps['failures'] or 'none'}"
+    )
+    print(
+        f"Cycle-2 JSR & Register-Map Stress:         {c2s['passed']}/{c2s['total']} passed ({c2s['elapsed_ms']:.1f} ms) "
+        f"| Failures: {c2s['failures'] or 'none'}"
     )
     return 0
 

@@ -19,7 +19,7 @@ Z3 benchmark on CPU:
 git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && python3 -m venv .v && .v/bin/pip install -r requirements.txt pytest && .v/bin/pytest -q && .v/bin/python benchmark/murder_board.py
 ```
 
-Expected result on `main`: **133/133 tests passing** (109 in `tests/` and 24 in
+Expected result on `main`: **144/144 tests passing** (120 in `tests/` and 24 in
 `benchmark/tests/`) and 60/60 self-authored synthetic cases matching their
 expected Z3 verdicts. The 60-case result is a deterministic checker
 consistency check, not a trained-model or field result (see
@@ -410,13 +410,14 @@ Cardinal-Bench cases.
 
 ## Z3 multi-scan bounded model checking (`bmc/`)
 
-[`bmc/`](bmc/) integrates directly into `verify.py` as Check **C5** (`check_bmc_formal_safety`, `verify_unified`, and `--bmc-program` / `--bmc-invariant` CLI flags) so C1–C4 state/drift rules and C5 Z3 formal safety checks seal into a single hybrid Ed25519 + ML-DSA-65 attestation. It reads exported files only.
+[`bmc/`](bmc/) integrates directly into `verify.py` as Check **C5** (`check_bmc_formal_safety`, `verify_unified`, `--bmc-program` / `--bmc-invariant`) alongside Check **C6** (`check_register_map`, `--register-map` for Modbus/DNP3 register-map safety and integrity), sealing C1–C6 findings into a single hybrid Ed25519 + ML-DSA-65 attestation. It reads exported files only.
 
 | Module | What it does |
 |---|---|
-| `bmc/ir.py` | Compiles Rockwell L5X (Structured Text, ladder, transitive `AliasFor` chains with cycle detection, controller and program-scoped `<Tags>`) and PLCopen XML (Structured Text, nested `<xhtml>`, POU-local vars) into a scan-cycle IR using the XXE-safe XML parser |
+| `bmc/st_parser.py` & `bmc/ir.py` | Compiles Rockwell L5X (IEC 61131-3 Structured Text with `CASE`, `ABS`/`MIN`/`MAX`/`LIMIT`/`SEL`/`PREV`, ladder, multi-routine `JSR` call-graph inlining with cycle/target checks, transitive `AliasFor` chains, controller and program-scoped `<Tags>`) and PLCopen XML (Structured Text, nested `<xhtml>`, POU-local vars) into a scan-cycle IR using the XXE-safe XML parser |
 | `bmc/invariants.py` | Defines a supplied `SafetyInvariant` and five fault classes |
-| `bmc/solver.py` | Incremental single-context Z3 BMC with sound k-induction (`SAFE_INDUCTIVE`), adaptive bound deepening (`k` up to 24), and solver-independent concrete Python witness replay (`replay_trace`) |
+| `bmc/solver.py` | Incremental single-context Z3 BMC with sound k-induction (`SAFE_INDUCTIVE`), adaptive bound deepening (`k` up to 24), `PREV(var)` multi-scan rate-of-change invariants, and solver-independent concrete Python witness replay (`replay_trace`) |
+| `parsers/register_map.py` | Read-only Modbus/DNP3 register-map verifier (C6) detecting overlapping register ranges, writable safety-interlock points, out-of-bounds scaling, and invalid address/access modes |
 | `bmc/attest.py` | Seals BMC results, with SHA-256 digests of the program and SMT-LIB2 query, in the hybrid Ed25519 + ML-DSA-65 attestation |
 
 The 1,660-LOC trusted computing base and the 33.37 µs figure cover the
@@ -438,6 +439,10 @@ tags, inverted E-stop polarity, deadband/scale drift) plus 8 parser stress cases
 (XXE, circular aliases, program/POU-local tags, nested XHTML, duplicate CSV headers
 and NUL bytes). Compares baseline (`k=8`, no alias resolution) against the upgraded
 verifier and independently replays every SAT counterexample via `replay_trace`.
+`benchmark/cycle2_gen.py` adds 24 Structured Text (`CASE`/`LIMIT`/`SEL`/`ABS`),
+multi-routine `JSR`, analog/PID integrator windup, and `PREV()` rate-of-change
+cases plus 8 JSR cycle/target and Modbus/DNP3 register-map stress checks (run all
+suites together with `.v/bin/python benchmark/rsi_eval.py`).
 
 **Z3 reward and self-play harness.** `rlvr/self_play.py` generates synthetic
 PLC episodes in three difficulty tiers and labels each with Z3.
@@ -602,7 +607,7 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 - [docs/SYSTEMS_ARCHITECTURE.md](docs/SYSTEMS_ARCHITECTURE.md) — TCB LOC breakdown (`1,660` code LOC), DSSE/Merkle byte layouts, failure modes, and measured benchmarks (`33.37 µs` p50 single-PLC `C1–C4`, `38,705.8 PLCs/sec` at `N=10,000`)
 - [merkle_log.py](merkle_log.py) — RFC 6962 SHA-256 Merkle attestation log (`0x00`/`0x01` domain-separated, `448 B` inclusion proof & `12.40 µs` p50 verify at `N=10,000`)
 - [benchmark/systems_bench.py](benchmark/systems_bench.py) — reproducible latency, fleet scaling, parser MB/s, and Ed25519/ML-DSA-65 crypto budget profiler ([results](benchmark/systems_bench_results.json))
-- [tests/test_determinism_fuzz.py](tests/test_determinism_fuzz.py) & [spec/canonical_vectors.json](spec/canonical_vectors.json) — golden RFC 8785 JCS / DSSE PAE vectors, 200-case key-order invariance fuzzing, 1-bit tamper soundness, XXE hardening, and zero-network guard (part of the `133/133` passing tests on `main`)
+- [tests/test_determinism_fuzz.py](tests/test_determinism_fuzz.py) & [spec/canonical_vectors.json](spec/canonical_vectors.json) — golden RFC 8785 JCS / DSSE PAE vectors, 200-case key-order invariance fuzzing, 1-bit tamper soundness, XXE hardening, and zero-network guard (part of the `144/144` passing tests on `main`)
 - [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) — short operator-facing walkthrough (C3 first)
 - [docs/sample-weekly-drift-report.pdf](docs/sample-weekly-drift-report.pdf) — sample weekly C3 report (Site B)
 - [docs/demo-story.gif](docs/demo-story.gif) — `./demo` narrated story (baseline → change → detect → attest → tamper)

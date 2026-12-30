@@ -1,8 +1,9 @@
 """Canonical PLC Intermediate Representation and read-only XML/ST/RLL front-end.
 
-Compiles Rockwell Studio 5000 L5X (Structured Text & RLL Ladder Logic) and
-PLCopen XML (IEC 61131-10 Structured Text) exports into a deterministic
-scan-cycle transition IR suitable for Z3 Bounded Model Checking (BMC).
+Compiles Rockwell Studio 5000 L5X (Structured Text & RLL Ladder Logic, including
+multi-routine JSR call graphs) and PLCopen XML (IEC 61131-10 Structured Text)
+exports into a deterministic scan-cycle transition IR suitable for Z3 Bounded
+Model Checking (BMC).
 
 Defense-only, read-only. Reuses parsers.common.safe_parse_xml to reject
 DOCTYPE/ENTITY declarations (XXE protection).
@@ -11,379 +12,57 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from parsers.common import ParseError, local_name, parse_scalar, safe_parse_xml
 
-VarType = Literal["BOOL", "INT", "REAL"]
-
-
-@dataclass(frozen=True)
-class VarDecl:
-    name: str
-    var_type: VarType
-    initial: bool | int | float = 0
-    is_input: bool = False
-    is_safety: bool = False
-    min_val: int | float | None = None
-    max_val: int | float | None = None
-
-
-@dataclass(frozen=True)
-class Expr:
-    pass
-
-
-@dataclass(frozen=True)
-class VarExpr(Expr):
-    name: str
-
-
-@dataclass(frozen=True)
-class LitExpr(Expr):
-    value: bool | int | float
-
-
-@dataclass(frozen=True)
-class UnaryExpr(Expr):
-    op: Literal["NOT", "NEG"]
-    operand: Expr
-
-
-@dataclass(frozen=True)
-class BinExpr(Expr):
-    op: str
-    left: Expr
-    right: Expr
-
-
-@dataclass(frozen=True)
-class Stmt:
-    pass
-
-
-@dataclass(frozen=True)
-class AssignStmt(Stmt):
-    target: str
-    expr: Expr
-
-
-@dataclass(frozen=True)
-class IfStmt(Stmt):
-    branches: tuple[tuple[Expr, tuple[Stmt, ...]], ...]
-    else_body: tuple[Stmt, ...] = ()
-
-
-@dataclass(frozen=True)
-class TonStmt(Stmt):
-    """IEC 61131-3 / Rockwell TON (On-Delay Timer) in scan-cycle ticks."""
-    name: str
-    in_expr: Expr
-    pt: int
-
-
-@dataclass(frozen=True)
-class CtuStmt(Stmt):
-    """IEC 61131-3 / Rockwell CTU (Count Up) with optional modular wraparound."""
-    name: str
-    cu_expr: Expr
-    reset_expr: Expr
-    pv: int
-    wrap_mod: int | None = None
-
-
-@dataclass(frozen=True)
-class LatchStmt(Stmt):
-    """Rockwell OTL (latch TRUE) or OTU (unlatch FALSE) conditional on rung."""
-    target: str
-    cond: Expr
-    latch_value: bool
-
-
-@dataclass(frozen=True)
-class PLCProgram:
-    controller_id: str
-    fmt: Literal["l5x", "plcopen"]
-    variables: dict[str, VarDecl]
-    statements: tuple[Stmt, ...]
-    source_sha256: str
-    raw_logic: tuple[str, ...] = field(default_factory=tuple)
-    aliases: dict[str, str] = field(default_factory=dict)
-
-
-_ST_TOKEN_RE = re.compile(
-    r"""
-    (?P<WS>\s+)
-    | (?P<COMMENT>\(\*.*?\*\)|//[^\n]*)
-    | (?P<ASSIGN>:=)
-    | (?P<NEQ><>|!=)
-    | (?P<LEQ><=)
-    | (?P<GEQ>>=)
-    | (?P<LT><)
-    | (?P<GT>>)
-    | (?P<EQ>=)
-    | (?P<PLUS>\+)
-    | (?P<MINUS>-)
-    | (?P<STAR>\*)
-    | (?P<SLASH>/)
-    | (?P<LPAREN>\()
-    | (?P<RPAREN>\))
-    | (?P<COMMA>,)
-    | (?P<SEMI>;)
-    | (?P<FLOAT>\d+\.\d+)
-    | (?P<INT>\d+)
-    | (?P<IDENT>[A-Za-z_][A-Za-z0-9_.]*)
-    """,
-    re.VERBOSE | re.DOTALL,
+from .ast_nodes import (
+    AssignStmt,
+    BinExpr,
+    CallExpr,
+    CtuStmt,
+    Expr,
+    IfStmt,
+    JsrStmt,
+    LatchStmt,
+    LitExpr,
+    PLCProgram,
+    Stmt,
+    TonStmt,
+    UnaryExpr,
+    VarDecl,
+    VarExpr,
+    VarType,
 )
+from .st_parser import STParser, parse_st_expr, parse_st_program, tokenize_st
 
-_KEYWORDS = {
-    "IF", "THEN", "ELSIF", "ELSE", "END_IF",
-    "AND", "OR", "XOR", "NOT", "MOD",
-    "TRUE", "FALSE", "TON", "CTU", "SR", "RS",
-}
-
-
-def tokenize_st(text: str) -> list[tuple[str, str]]:
-    tokens: list[tuple[str, str]] = []
-    pos = 0
-    n = len(text)
-    while pos < n:
-        m = _ST_TOKEN_RE.match(text, pos)
-        if not m:
-            snippet = text[pos:pos + 24]
-            raise ParseError(f"unexpected character in ST near {snippet!r}")
-        pos = m.end()
-        kind = m.lastgroup
-        val = m.group()
-        if kind in ("WS", "COMMENT"):
-            continue
-        if kind == "IDENT":
-            up = val.upper()
-            if up in _KEYWORDS:
-                tokens.append((up, up))
-            else:
-                tokens.append(("IDENT", val))
-        else:
-            tokens.append((kind, val))
-    tokens.append(("EOF", ""))
-    return tokens
-
-
-class STParser:
-    def __init__(self, tokens: list[tuple[str, str]]) -> None:
-        self.tokens = tokens
-        self.pos = 0
-
-    def peek(self, offset: int = 0) -> tuple[str, str]:
-        idx = min(self.pos + offset, len(self.tokens) - 1)
-        return self.tokens[idx]
-
-    def consume(self, expected_kind: str | None = None) -> tuple[str, str]:
-        tok = self.peek()
-        if expected_kind is not None and tok[0] != expected_kind:
-            raise ParseError(f"expected {expected_kind}, got {tok!r}")
-        self.pos += 1
-        return tok
-
-    def parse_program(self) -> list[Stmt]:
-        return self.parse_stmts(stop_kinds={"EOF"})
-
-    def parse_stmts(self, stop_kinds: set[str]) -> list[Stmt]:
-        stmts: list[Stmt] = []
-        while self.peek()[0] not in stop_kinds:
-            if self.peek()[0] == "SEMI":
-                self.consume("SEMI")
-                continue
-            stmts.append(self.parse_stmt())
-        return stmts
-
-    def parse_stmt(self) -> Stmt:
-        kind, val = self.peek()
-        if kind == "IF":
-            return self.parse_if()
-        if kind == "TON":
-            return self.parse_ton()
-        if kind == "CTU":
-            return self.parse_ctu()
-        if kind in ("SR", "RS"):
-            return self.parse_sr_rs(kind)
-        if kind == "IDENT":
-            target = self.consume("IDENT")[1]
-            self.consume("ASSIGN")
-            expr = self.parse_expr()
-            if self.peek()[0] == "SEMI":
-                self.consume("SEMI")
-            return AssignStmt(target=target, expr=expr)
-        raise ParseError(f"unexpected token in statement: {(kind, val)!r}")
-
-    def parse_if(self) -> IfStmt:
-        self.consume("IF")
-        branches: list[tuple[Expr, tuple[Stmt, ...]]] = []
-        cond = self.parse_expr()
-        self.consume("THEN")
-        body = tuple(self.parse_stmts({"ELSIF", "ELSE", "END_IF"}))
-        branches.append((cond, body))
-        while self.peek()[0] == "ELSIF":
-            self.consume("ELSIF")
-            ec = self.parse_expr()
-            self.consume("THEN")
-            eb = tuple(self.parse_stmts({"ELSIF", "ELSE", "END_IF"}))
-            branches.append((ec, eb))
-        else_body: tuple[Stmt, ...] = ()
-        if self.peek()[0] == "ELSE":
-            self.consume("ELSE")
-            else_body = tuple(self.parse_stmts({"END_IF"}))
-        self.consume("END_IF")
-        if self.peek()[0] == "SEMI":
-            self.consume("SEMI")
-        return IfStmt(branches=tuple(branches), else_body=else_body)
-
-    def _parse_fb_args(self) -> tuple[str, dict[str, Expr]]:
-        self.consume("LPAREN")
-        name = self.consume("IDENT")[1]
-        args: dict[str, Expr] = {}
-        while self.peek()[0] == "COMMA":
-            self.consume("COMMA")
-            k = self.consume()[1].upper()
-            self.consume("ASSIGN")
-            args[k] = self.parse_expr()
-        self.consume("RPAREN")
-        if self.peek()[0] == "SEMI":
-            self.consume("SEMI")
-        return name, args
-
-    def parse_ton(self) -> TonStmt:
-        self.consume("TON")
-        name, args = self._parse_fb_args()
-        in_expr = args.get("IN", LitExpr(False))
-        pt_expr = args.get("PT", LitExpr(1))
-        if not isinstance(pt_expr, LitExpr) or not isinstance(pt_expr.value, int):
-            raise ParseError("TON PT must be an integer scan preset")
-        return TonStmt(name=name, in_expr=in_expr, pt=int(pt_expr.value))
-
-    def parse_ctu(self) -> CtuStmt:
-        self.consume("CTU")
-        name, args = self._parse_fb_args()
-        cu_expr = args.get("CU", LitExpr(False))
-        reset_expr = args.get("R", LitExpr(False))
-        pv_expr = args.get("PV", LitExpr(1))
-        if not isinstance(pv_expr, LitExpr) or not isinstance(pv_expr.value, int):
-            raise ParseError("CTU PV must be an integer preset")
-        wrap_mod: int | None = None
-        if "WRAP" in args:
-            w = args["WRAP"]
-            if not isinstance(w, LitExpr) or not isinstance(w.value, int):
-                raise ParseError("CTU WRAP must be an integer modulus")
-            wrap_mod = int(w.value)
-        return CtuStmt(name=name, cu_expr=cu_expr, reset_expr=reset_expr, pv=int(pv_expr.value), wrap_mod=wrap_mod)
-
-    def parse_sr_rs(self, kind: str) -> Stmt:
-        self.consume(kind)
-        name, args = self._parse_fb_args()
-        s_expr = args.get("S1", args.get("S", LitExpr(False)))
-        r_expr = args.get("R1", args.get("R", LitExpr(False)))
-        if kind == "SR":
-            expr: Expr = BinExpr("OR", s_expr, BinExpr("AND", VarExpr(name), UnaryExpr("NOT", r_expr)))
-        else:
-            expr = BinExpr("AND", UnaryExpr("NOT", r_expr), BinExpr("OR", s_expr, VarExpr(name)))
-        return AssignStmt(target=name, expr=expr)
-
-    def parse_expr(self) -> Expr:
-        return self.parse_or()
-
-    def parse_or(self) -> Expr:
-        node = self.parse_xor()
-        while self.peek()[0] == "OR":
-            self.consume("OR")
-            node = BinExpr("OR", node, self.parse_xor())
-        return node
-
-    def parse_xor(self) -> Expr:
-        node = self.parse_and()
-        while self.peek()[0] == "XOR":
-            self.consume("XOR")
-            node = BinExpr("XOR", node, self.parse_and())
-        return node
-
-    def parse_and(self) -> Expr:
-        node = self.parse_not()
-        while self.peek()[0] == "AND":
-            self.consume("AND")
-            node = BinExpr("AND", node, self.parse_not())
-        return node
-
-    def parse_not(self) -> Expr:
-        if self.peek()[0] == "NOT":
-            self.consume("NOT")
-            return UnaryExpr("NOT", self.parse_not())
-        return self.parse_cmp()
-
-    def parse_cmp(self) -> Expr:
-        node = self.parse_add()
-        if self.peek()[0] in ("EQ", "NEQ", "LT", "LEQ", "GT", "GEQ"):
-            op_kind, op_val = self.consume()
-            norm = "<>" if op_kind == "NEQ" else op_val
-            return BinExpr(norm, node, self.parse_add())
-        return node
-
-    def parse_add(self) -> Expr:
-        node = self.parse_mul()
-        while self.peek()[0] in ("PLUS", "MINUS"):
-            _, op = self.consume()
-            node = BinExpr(op, node, self.parse_mul())
-        return node
-
-    def parse_mul(self) -> Expr:
-        node = self.parse_unary()
-        while self.peek()[0] in ("STAR", "SLASH", "MOD"):
-            _, op = self.consume()
-            node = BinExpr(op, node, self.parse_unary())
-        return node
-
-    def parse_unary(self) -> Expr:
-        if self.peek()[0] == "MINUS":
-            self.consume("MINUS")
-            return UnaryExpr("NEG", self.parse_unary())
-        return self.parse_atom()
-
-    def parse_atom(self) -> Expr:
-        kind, val = self.peek()
-        if kind == "LPAREN":
-            self.consume("LPAREN")
-            node = self.parse_expr()
-            self.consume("RPAREN")
-            return node
-        if kind == "TRUE":
-            self.consume("TRUE")
-            return LitExpr(True)
-        if kind == "FALSE":
-            self.consume("FALSE")
-            return LitExpr(False)
-        if kind == "INT":
-            self.consume("INT")
-            return LitExpr(int(val))
-        if kind == "FLOAT":
-            self.consume("FLOAT")
-            return LitExpr(float(val))
-        if kind == "IDENT":
-            self.consume("IDENT")
-            return VarExpr(val)
-        raise ParseError(f"unexpected token in expression: {(kind, val)!r}")
-
-
-def parse_st_expr(text: str) -> Expr:
-    parser = STParser(tokenize_st(text))
-    expr = parser.parse_expr()
-    if parser.peek()[0] != "EOF":
-        raise ParseError(f"trailing tokens in expression: {parser.peek()!r}")
-    return expr
-
-
-def parse_st_program(text: str) -> list[Stmt]:
-    return STParser(tokenize_st(text)).parse_program()
+__all__ = [
+    "AssignStmt",
+    "BinExpr",
+    "CallExpr",
+    "CtuStmt",
+    "Expr",
+    "IfStmt",
+    "JsrStmt",
+    "LatchStmt",
+    "LitExpr",
+    "PLCProgram",
+    "STParser",
+    "Stmt",
+    "TonStmt",
+    "UnaryExpr",
+    "VarDecl",
+    "VarExpr",
+    "VarType",
+    "compile_l5x",
+    "compile_plc",
+    "compile_plcopen",
+    "parse_rll_rung",
+    "parse_st_expr",
+    "parse_st_program",
+    "tokenize_st",
+]
 
 
 def _parse_rll_atom(arg: str) -> Expr:
@@ -536,6 +215,10 @@ def _compile_rll_sequence(elems: list[tuple[str, Any]], incoming: Expr) -> tuple
                     )
                 )
             )
+        elif op == "JSR":
+            if not payload:
+                raise ParseError("JSR instruction requires a target routine name")
+            stmts.append(JsrStmt(routine_name=payload[0], cond=cond))
         else:
             raise ParseError(f"unsupported RLL instruction: {op}")
     return cond, stmts
@@ -558,7 +241,11 @@ def _map_plc_type(raw_type: str) -> VarType:
 
 def _parse_bounds_from_desc(desc: str) -> tuple[int | float | None, int | float | None, bool]:
     is_input = "[INPUT]" in desc.upper()
-    m = re.search(r"\[RANGE:\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*\]", desc, re.IGNORECASE)
+    m = re.search(
+        r"\[(?:RANGE:\s*)?(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*\]",
+        desc,
+        re.IGNORECASE,
+    )
     if m:
         lo_s, hi_s = m.group(1), m.group(2)
         lo: int | float = float(lo_s) if "." in lo_s else int(lo_s)
@@ -579,6 +266,17 @@ def _collect_written_and_read(stmts: list[Stmt]) -> tuple[set[str], set[str], di
                 inferred_types[e.name] = hint
         elif isinstance(e, UnaryExpr):
             walk_expr(e.operand, "BOOL" if e.op == "NOT" else "INT")
+        elif isinstance(e, CallExpr):
+            if e.func == "SEL":
+                walk_expr(e.args[0], "BOOL")
+                walk_expr(e.args[1], hint)
+                walk_expr(e.args[2], hint)
+            elif e.func in ("ABS", "MIN", "MAX", "LIMIT"):
+                for a in e.args:
+                    walk_expr(a, "INT")
+            else:
+                for a in e.args:
+                    walk_expr(a, hint)
         elif isinstance(e, BinExpr):
             if e.op in ("AND", "OR", "XOR"):
                 walk_expr(e.left, "BOOL")
@@ -622,6 +320,8 @@ def _collect_written_and_read(stmts: list[Stmt]) -> tuple[set[str], set[str], di
                 inferred_types.setdefault(s.target, "BOOL")
             elif isinstance(s.expr, UnaryExpr) and s.expr.op == "NOT":
                 inferred_types.setdefault(s.target, "BOOL")
+            elif isinstance(s.expr, CallExpr) and s.expr.func in ("ABS", "MIN", "MAX", "LIMIT"):
+                inferred_types.setdefault(s.target, "INT")
         elif isinstance(s, LatchStmt):
             written.add(s.target)
             inferred_types.setdefault(s.target, "BOOL")
@@ -647,6 +347,8 @@ def _collect_written_and_read(stmts: list[Stmt]) -> tuple[set[str], set[str], di
             inferred_types[f"{s.name}_DN"] = "BOOL"
             walk_expr(s.cu_expr, "BOOL")
             walk_expr(s.reset_expr, "BOOL")
+        elif isinstance(s, JsrStmt):
+            walk_expr(s.cond, "BOOL")
 
     for st in stmts:
         walk_stmt(st)
@@ -690,6 +392,11 @@ def _rewrite_expr_aliases(e: Expr, aliases: dict[str, str]) -> Expr:
             _rewrite_expr_aliases(e.left, aliases),
             _rewrite_expr_aliases(e.right, aliases),
         )
+    if isinstance(e, CallExpr):
+        return CallExpr(
+            e.func,
+            tuple(_rewrite_expr_aliases(a, aliases) for a in e.args),
+        )
     return e
 
 
@@ -728,7 +435,81 @@ def _rewrite_stmt_aliases(s: Stmt, aliases: dict[str, str]) -> Stmt:
             pv=s.pv,
             wrap_mod=s.wrap_mod,
         )
+    if isinstance(s, JsrStmt):
+        return JsrStmt(
+            routine_name=s.routine_name,
+            cond=_rewrite_expr_aliases(s.cond, aliases),
+        )
     return s
+
+
+def _stmts_contain_jsr(stmts: list[Stmt] | tuple[Stmt, ...]) -> bool:
+    for s in stmts:
+        if isinstance(s, JsrStmt):
+            return True
+        if isinstance(s, IfStmt):
+            for _, body in s.branches:
+                if _stmts_contain_jsr(body):
+                    return True
+            if _stmts_contain_jsr(s.else_body):
+                return True
+    return False
+
+
+def _inline_jsr_stmts(
+    stmts: list[Stmt] | tuple[Stmt, ...],
+    routines: dict[str, list[Stmt]],
+    call_stack: list[str],
+) -> list[Stmt]:
+    """Recursively inline JSR(SubRoutine) statements with deterministic cycle detection."""
+    out: list[Stmt] = []
+    for s in stmts:
+        if isinstance(s, JsrStmt):
+            target = s.routine_name
+            if target in call_stack:
+                chain = " -> ".join(call_stack + [target])
+                raise ParseError(f"circular JSR call graph detected: {chain}")
+            if target not in routines:
+                raise ParseError(f"unresolved JSR target routine: {target!r}")
+            inlined = tuple(_inline_jsr_stmts(routines[target], routines, call_stack + [target]))
+            if isinstance(s.cond, LitExpr) and s.cond.value is True:
+                out.extend(inlined)
+            else:
+                out.append(IfStmt(branches=((s.cond, inlined),)))
+        elif isinstance(s, IfStmt):
+            new_branches = tuple(
+                (cond, tuple(_inline_jsr_stmts(body, routines, call_stack)))
+                for cond, body in s.branches
+            )
+            new_else = tuple(_inline_jsr_stmts(s.else_body, routines, call_stack))
+            out.append(IfStmt(branches=new_branches, else_body=new_else))
+        else:
+            out.append(s)
+    return out
+
+
+def _extract_st_content(routine_el: Any) -> str:
+    """Extract ST source from an L5X <Routine Type='ST'>, respecting <Line Number='...'> ordering."""
+    numbered: list[tuple[int, int, str]] = []
+    idx = 0
+    for el in routine_el.iter():
+        if local_name(el.tag) == "Line" and el.text is not None:
+            num_attr = el.attrib.get("Number")
+            try:
+                num = int(num_attr) if num_attr is not None else idx
+            except ValueError:
+                num = idx
+            numbered.append((num, idx, el.text))
+            idx += 1
+    if numbered:
+        numbered.sort(key=lambda item: (item[0], item[1]))
+        return "\n".join(text for _, _, text in numbered).strip()
+    for el in routine_el.iter():
+        if local_name(el.tag) == "STContent":
+            raw_txt = "".join(el.itertext()).strip()
+            if raw_txt:
+                return raw_txt
+    return ""
 
 
 def _parse_l5x_tags_container(
@@ -787,6 +568,7 @@ def compile_l5x(
     *,
     resolve_aliases: bool = True,
     include_program_tags: bool = True,
+    resolve_jsr: bool = True,
 ) -> PLCProgram:
     """Compile a Rockwell Studio 5000 L5X XML export into a PLCProgram IR."""
     raw = _raw_bytes(source)
@@ -813,30 +595,52 @@ def compile_l5x(
             for prog in child:
                 if local_name(prog.tag) != "Program":
                     continue
+                main_routine_attr = prog.attrib.get("MainRoutineName")
+                routines_map: dict[str, list[Stmt]] = {}
+                routine_order: list[str] = []
+
                 for sub in prog:
                     sname = local_name(sub.tag)
                     if sname == "Tags" and include_program_tags:
                         _parse_l5x_tags_container(sub, variables, raw_aliases)
                     elif sname == "Routines":
-                        for routine in sub:
+                        for idx_r, routine in enumerate(sub):
                             if local_name(routine.tag) != "Routine":
                                 continue
+                            rname = routine.attrib.get("Name") or f"__Routine_{idx_r}"
                             rtype = routine.attrib.get("Type", "RLL").upper()
+                            r_stmts: list[Stmt] = []
                             if rtype == "RLL":
                                 for el in routine.iter():
                                     if local_name(el.tag) == "Text" and el.text and el.text.strip():
                                         txt = el.text.strip()
                                         raw_logic.append(txt)
-                                        statements.extend(parse_rll_rung(txt))
+                                        r_stmts.extend(parse_rll_rung(txt))
                             elif rtype == "ST":
-                                lines: list[str] = []
-                                for el in routine.iter():
-                                    if local_name(el.tag) == "Line" and el.text is not None:
-                                        lines.append(el.text)
-                                st_src = "\n".join(lines).strip()
+                                st_src = _extract_st_content(routine)
                                 if st_src:
                                     raw_logic.append(st_src)
-                                    statements.extend(parse_st_program(st_src))
+                                    r_stmts.extend(parse_st_program(st_src))
+                            routines_map[rname] = r_stmts
+                            routine_order.append(rname)
+
+                if not routine_order:
+                    continue
+
+                has_jsr = any(_stmts_contain_jsr(rs) for rs in routines_map.values())
+                if resolve_jsr and (main_routine_attr is not None or has_jsr):
+                    if main_routine_attr is not None:
+                        if main_routine_attr not in routines_map:
+                            raise ParseError(f"MainRoutineName {main_routine_attr!r} not found in <Routines>")
+                        entry = main_routine_attr
+                    elif "MainRoutine" in routines_map:
+                        entry = "MainRoutine"
+                    else:
+                        entry = routine_order[0]
+                    statements.extend(_inline_jsr_stmts(routines_map[entry], routines_map, [entry]))
+                else:
+                    for rname in routine_order:
+                        statements.extend(routines_map[rname])
 
     resolved_aliases: dict[str, str] = {}
     if resolve_aliases and raw_aliases:
@@ -890,26 +694,26 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
             if not vname:
                 continue
             vtype: VarType = "INT"
-            val: Any = None
+            val: Any = 0
             doc = ""
-            for sub in el.iter():
+            for sub in el:
                 sname = local_name(sub.tag)
-                if sname in ("BOOL", "INT", "DINT", "SINT", "UINT", "REAL", "LREAL"):
-                    vtype = _map_plc_type(sname)
-                elif sname == "simpleValue" and "value" in sub.attrib:
-                    val = parse_scalar(sub.attrib["value"])
-                elif sname in ("xhtml", "documentation"):
-                    txt = "".join(sub.itertext()).strip()
-                    if txt:
-                        doc = txt
-            if val is None:
-                val = False if vtype == "BOOL" else (0.0 if vtype == "REAL" else 0)
-            elif vtype == "BOOL":
+                if sname == "type":
+                    for tchild in sub:
+                        vtype = _map_plc_type(local_name(tchild.tag))
+                elif sname == "initialValue":
+                    for iv in sub.iter():
+                        if local_name(iv.tag) == "simpleValue" and "value" in iv.attrib:
+                            parsed = parse_scalar(iv.attrib["value"])
+                            val = parsed
+                elif sname == "documentation":
+                    doc = "".join(sub.itertext()).strip()
+            if vtype == "BOOL":
                 val = bool(val)
             elif vtype == "REAL":
                 val = float(val)
             else:
-                val = int(val)
+                val = int(val) if not isinstance(val, bool) else int(val)
             lo, hi, desc_in = _parse_bounds_from_desc(doc)
             is_safety = "[SAFETY]" in doc.upper()
             variables[vname] = VarDecl(
@@ -956,6 +760,7 @@ def compile_plc(
     *,
     resolve_aliases: bool = True,
     include_program_tags: bool = True,
+    resolve_jsr: bool = True,
 ) -> PLCProgram:
     """Auto-detect L5X vs PLCopen XML and compile into PLCProgram IR."""
     raw = _raw_bytes(source)
@@ -966,6 +771,7 @@ def compile_plc(
             raw,
             resolve_aliases=resolve_aliases,
             include_program_tags=include_program_tags,
+            resolve_jsr=resolve_jsr,
         )
     if tag == "project":
         return compile_plcopen(raw)

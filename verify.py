@@ -445,8 +445,9 @@ def run_checks(
     bmc_adaptive: bool = True,
     bmc_max_adaptive_scans: int = 24,
     bmc_k_induction: bool = True,
+    register_map: "Path | dict | str | bytes | None" = None,
 ) -> list[dict]:
-    """Run checks with C3 first (weekly drift/MOC headline), plus optional C5 Z3 BMC."""
+    """Run checks with C3 first (weekly drift/MOC headline), plus optional C5 Z3 BMC and C6 register map."""
     findings = [
         check_logic_and_setpoint_integrity(state, baseline, moc_register,
                                            tolerance_s=tolerance_s, as_of=as_of),
@@ -465,6 +466,8 @@ def run_checks(
                 k_induction=bmc_k_induction,
             )
         )
+    if register_map is not None:
+        findings.append(check_register_map(register_map))
     return findings
 
 def check_bmc_formal_safety(
@@ -596,12 +599,41 @@ def check_bmc_formal_safety(
     }
 
 
+def check_register_map(
+    register_map_source: "Path | dict | str | bytes",
+) -> dict:
+    """C6 — Modbus / DNP3 register-map integrity & safety-point access check (read-only)."""
+    from parsers.register_map import verify_register_map
+
+    rep = verify_register_map(register_map_source)
+    issues = rep["issues"]
+    evidence = [
+        f"controller={rep['controller_id']} protocol={rep['protocol']} "
+        f"registers={rep['register_count']} sha256={rep['sha256'][:16]}"
+    ]
+    for issue in issues:
+        evidence.append(f"{issue['severity']} {issue['code']} ({issue['point_name']}): {issue['message']}")
+    if issues:
+        summary = f"{len(issues)} register-map safety/integrity violation(s) in {rep['protocol'].upper()} map"
+    else:
+        summary = f"{rep['register_count']} {rep['protocol'].upper()} register(s) verified (no overlaps, RO safety, valid scaling)"
+    return {
+        "id": "C6",
+        "name": "Modbus/DNP3 register-map safety & integrity",
+        "verdict": rep["verdict"],
+        "summary": summary,
+        "evidence": evidence,
+        "register_map_report": rep,
+    }
+
+
 def verify_unified(
     *,
     baseline_path: Path,
     state_path: Path,
     bmc_program_path: Path | None = None,
     bmc_invariants: "list[Any] | tuple[Any, ...] | None" = None,
+    register_map_path: Path | None = None,
     register_path: Path | None = None,
     tolerance_s: float | None = None,
     bmc_max_scans: int = 8,
@@ -626,12 +658,15 @@ def verify_unified(
         bmc_adaptive=bmc_adaptive,
         bmc_max_adaptive_scans=bmc_max_adaptive_scans,
         bmc_k_induction=bmc_k_induction,
+        register_map=register_map_path,
     )
     input_paths = [state_path]
     if register_path is not None:
         input_paths.append(register_path)
     if bmc_program_path is not None:
         input_paths.append(bmc_program_path)
+    if register_map_path is not None:
+        input_paths.append(register_map_path)
     env = make_run_attestation(
         run_label=run_label,
         baseline_path=baseline_path,
@@ -1035,6 +1070,8 @@ def main(argv=None) -> int:
                          f"(default {moc.DEFAULT_TOLERANCE_S:g})")
     ap.add_argument("--bmc-program", default=None,
                     help="Path to Rockwell L5X or PLCopen XML export for C5 Z3 BMC formal verification")
+    ap.add_argument("--register-map", default=None,
+                    help="Path to Modbus/DNP3 register-map JSON for C6 safety/integrity verification")
     ap.add_argument("--bmc-invariant", action="append", default=[],
                     help="ST boolean safety invariant expression for C5 Z3 BMC (repeatable)")
     ap.add_argument("--bmc-max-scans", type=int, default=8,
@@ -1054,14 +1091,15 @@ def main(argv=None) -> int:
     if register_path is None:
         print(f"warning: MOC register {reg} not found; referenced changes cannot be reconciled",
               file=sys.stderr)
-    if args.bmc_program:
+    if args.bmc_program or args.register_map:
         state_path = Path(args.state) if args.state else (CONFIGS / "state_after.json")
         out_path = Path(args.attestation_out) if args.attestation_out else (ATTEST / "unified_bmc.intoto.json")
         findings, _env = verify_unified(
             baseline_path=baseline_path,
             state_path=state_path,
-            bmc_program_path=Path(args.bmc_program),
-            bmc_invariants=args.bmc_invariant,
+            bmc_program_path=Path(args.bmc_program) if args.bmc_program else None,
+            bmc_invariants=args.bmc_invariant if args.bmc_program else None,
+            register_map_path=Path(args.register_map) if args.register_map else None,
             register_path=register_path,
             tolerance_s=args.moc_tolerance,
             bmc_max_scans=args.bmc_max_scans,
