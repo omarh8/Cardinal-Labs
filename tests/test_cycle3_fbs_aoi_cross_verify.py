@@ -210,8 +210,8 @@ class Cycle3CrossArtifactAndUnifiedAttestationTests(unittest.TestCase):
 
         # Verify unified C1-C6 pipeline seals cross-artifact FAIL into hybrid Ed25519 + ML-DSA-65 attestation
         repo_root = Path(__file__).resolve().parent.parent
-        baseline = repo_root / "reports" / "demo" / "week0_snapshot.json"
-        state = repo_root / "reports" / "demo" / "week1_snapshot.json"
+        baseline = repo_root / "configs" / "golden_baseline.json"
+        state = repo_root / "configs" / "state_after.json"
         inv = SafetyInvariant("INV-VALVE", "INTERLOCK_BYPASS", "Valve safe", "NOT (Valve.OutOpen AND Valve.InterlockTrip)")
 
         with tempfile.TemporaryDirectory() as td:
