@@ -22,6 +22,7 @@ from .invariants import SafetyInvariant
 from .ir import (
     AssignStmt,
     BinExpr,
+    CallExpr,
     CtuStmt,
     Expr,
     IfStmt,
@@ -151,7 +152,7 @@ def _coerce_to_type(expr: Any, vtype: str, ctx: z3.Context) -> Any:
     return expr
 
 
-def _eval_expr(e: Expr, env: dict[str, Any], ctx: z3.Context) -> Any:
+def _eval_expr(e: Expr, env: dict[str, Any], ctx: z3.Context, prev_env: dict[str, Any] | None = None) -> Any:
     if isinstance(e, LitExpr):
         return _z3_lit(e.value, ctx)
     if isinstance(e, VarExpr):
@@ -159,13 +160,13 @@ def _eval_expr(e: Expr, env: dict[str, Any], ctx: z3.Context) -> Any:
             raise KeyError(f"undeclared variable in expression: {e.name!r}")
         return env[e.name]
     if isinstance(e, UnaryExpr):
-        sub = _eval_expr(e.operand, env, ctx)
+        sub = _eval_expr(e.operand, env, ctx, prev_env)
         if e.op == "NOT":
             return z3.Not(_coerce_to_type(sub, "BOOL", ctx))
         return -sub
     if isinstance(e, BinExpr):
-        lv = _eval_expr(e.left, env, ctx)
-        rv = _eval_expr(e.right, env, ctx)
+        lv = _eval_expr(e.left, env, ctx, prev_env)
+        rv = _eval_expr(e.right, env, ctx, prev_env)
         op = e.op
         if op == "AND":
             return z3.And(_coerce_to_type(lv, "BOOL", ctx), _coerce_to_type(rv, "BOOL", ctx))
@@ -200,6 +201,51 @@ def _eval_expr(e: Expr, env: dict[str, Any], ctx: z3.Context) -> Any:
         if op == "MOD":
             return lv % rv
         raise ValueError(f"unsupported binary operator: {op!r}")
+    if isinstance(e, CallExpr):
+        fn = e.func.upper()
+        if fn == "PREV":
+            target_var = e.args[0]
+            assert isinstance(target_var, VarExpr)
+            if prev_env is None or target_var.name not in prev_env:
+                raise KeyError(f"PREV({target_var.name!r}) requires previous scan state")
+            return prev_env[target_var.name]
+        if fn == "ABS":
+            v = _eval_expr(e.args[0], env, ctx, prev_env)
+            zero = z3.RealVal("0.0", ctx=ctx) if z3.is_real(v) else z3.IntVal(0, ctx=ctx)
+            return z3.If(v >= zero, v, -v)
+        if fn == "MIN":
+            acc = _eval_expr(e.args[0], env, ctx, prev_env)
+            for arg in e.args[1:]:
+                rhs = _eval_expr(arg, env, ctx, prev_env)
+                acc, rhs = _coerce_numeric(acc, rhs)
+                acc = z3.If(acc <= rhs, acc, rhs)
+            return acc
+        if fn == "MAX":
+            acc = _eval_expr(e.args[0], env, ctx, prev_env)
+            for arg in e.args[1:]:
+                rhs = _eval_expr(arg, env, ctx, prev_env)
+                acc, rhs = _coerce_numeric(acc, rhs)
+                acc = z3.If(acc >= rhs, acc, rhs)
+            return acc
+        if fn == "LIMIT":
+            mn = _eval_expr(e.args[0], env, ctx, prev_env)
+            xv = _eval_expr(e.args[1], env, ctx, prev_env)
+            mx = _eval_expr(e.args[2], env, ctx, prev_env)
+            xv, mx = _coerce_numeric(xv, mx)
+            clamped_hi = z3.If(xv > mx, mx, xv)
+            mn, clamped_hi = _coerce_numeric(mn, clamped_hi)
+            return z3.If(clamped_hi < mn, mn, clamped_hi)
+        if fn == "SEL":
+            gb = _coerce_to_type(_eval_expr(e.args[0], env, ctx, prev_env), "BOOL", ctx)
+            v0 = _eval_expr(e.args[1], env, ctx, prev_env)
+            v1 = _eval_expr(e.args[2], env, ctx, prev_env)
+            if z3.is_bool(v0) or z3.is_bool(v1):
+                v0 = _coerce_to_type(v0, "BOOL", ctx)
+                v1 = _coerce_to_type(v1, "BOOL", ctx)
+            else:
+                v0, v1 = _coerce_numeric(v0, v1)
+            return z3.If(gb, v1, v0)
+        raise ValueError(f"unsupported CallExpr function: {fn!r}")
     raise TypeError(f"unsupported expression node: {type(e).__name__}")
 
 
@@ -290,12 +336,13 @@ def _build_unrolled_system(
     input_names = sorted(k for k, v in vars_map.items() if v.is_input)
     state_names = sorted(k for k, v in vars_map.items() if not v.is_input)
 
-    prev_state: dict[str, Any] = {}
+    init_state: dict[str, Any] = {}
     for name in state_names:
         decl = vars_map[name]
         s0 = _make_z3_var(f"{name}__init", decl.var_type, ctx)
         solver.add(s0 == _z3_lit(decl.initial, ctx, decl.var_type))
-        prev_state[name] = s0
+        init_state[name] = s0
+    prev_state: dict[str, Any] = dict(init_state)
 
     inputs_by_scan: list[dict[str, Any]] = []
     states_by_scan: list[dict[str, Any]] = []
@@ -337,11 +384,17 @@ def _invariant_expr_at_scan(
     inputs_by_scan: list[dict[str, Any]],
     states_by_scan: list[dict[str, Any]],
     ctx: z3.Context,
+    init_state: dict[str, Any] | None = None,
 ) -> Any:
     env_t = dict(states_by_scan[scan])
     env_t.update(inputs_by_scan[scan])
+    if scan > 0:
+        prev_env: dict[str, Any] | None = dict(states_by_scan[scan - 1])
+        prev_env.update(inputs_by_scan[scan - 1])
+    else:
+        prev_env = dict(init_state) if init_state is not None else None
     base_ast = parse_st_expr(inv.expression)
-    base_z3 = _coerce_to_type(_eval_expr(base_ast, env_t, ctx), "BOOL", ctx)
+    base_z3 = _coerce_to_type(_eval_expr(base_ast, env_t, ctx, prev_env=prev_env), "BOOL", ctx)
 
     if inv.sustained_fault_expr and inv.required_response_expr and inv.sustained_scans > 1:
         if scan + 1 < inv.sustained_scans:
@@ -373,7 +426,7 @@ def _check_k_induction(
     for scans 0..k_depth-1 from init, UNSAT here proves the invariant holds for
     all scan cycles t in [0, infinity).
     """
-    if invariant.min_scan > 0 or invariant.sustained_scans > 1:
+    if invariant.min_scan > 1 or invariant.sustained_scans > 1:
         return False, ""
 
     ctx = z3.Context()
@@ -386,10 +439,11 @@ def _check_k_induction(
     state_names = sorted(k for k, v in vars_map.items() if not v.is_input)
 
     # Arbitrary symbolic pre-state (unconstrained)
-    prev_state: dict[str, Any] = {
+    arb_init_state: dict[str, Any] = {
         name: _make_z3_var(f"{name}__arb", vars_map[name].var_type, ctx)
         for name in state_names
     }
+    prev_state: dict[str, Any] = dict(arb_init_state)
 
     inputs_by_scan: list[dict[str, Any]] = []
     states_by_scan: list[dict[str, Any]] = []
@@ -420,16 +474,20 @@ def _check_k_induction(
         states_by_scan.append(scan_state)
         prev_state = scan_state
 
-    # Inductive hypothesis: invariant holds at scans 0..k_depth-1
-    for t in range(k_depth):
-        solver.add(_invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx))
+    # Inductive hypothesis: invariant holds at scans min_scan..k_depth-1
+    for t in range(invariant.min_scan, k_depth):
+        solver.add(_invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx, init_state=arb_init_state))
     # Negated inductive conclusion at scan k_depth
-    solver.add(z3.Not(_invariant_expr_at_scan(invariant, k_depth, inputs_by_scan, states_by_scan, ctx)))
+    solver.add(z3.Not(_invariant_expr_at_scan(invariant, k_depth, inputs_by_scan, states_by_scan, ctx, init_state=arb_init_state)))
     smt2 = solver.to_smt2()
     return (solver.check() == z3.unsat), smt2
 
 
-def _eval_expr_concrete(e: Expr, env: dict[str, bool | int | float]) -> bool | int | float:
+def _eval_expr_concrete(
+    e: Expr,
+    env: dict[str, bool | int | float],
+    prev_env: dict[str, bool | int | float] | None = None,
+) -> bool | int | float:
     """Solver-independent pure-Python evaluator for PLC expressions."""
     if isinstance(e, LitExpr):
         return e.value
@@ -438,13 +496,13 @@ def _eval_expr_concrete(e: Expr, env: dict[str, bool | int | float]) -> bool | i
             raise KeyError(f"undeclared variable in concrete replay: {e.name!r}")
         return env[e.name]
     if isinstance(e, UnaryExpr):
-        sub = _eval_expr_concrete(e.operand, env)
+        sub = _eval_expr_concrete(e.operand, env, prev_env)
         if e.op == "NOT":
             return not bool(sub)
         return -sub  # type: ignore[operator]
     if isinstance(e, BinExpr):
-        lv = _eval_expr_concrete(e.left, env)
-        rv = _eval_expr_concrete(e.right, env)
+        lv = _eval_expr_concrete(e.left, env, prev_env)
+        rv = _eval_expr_concrete(e.right, env, prev_env)
         op = e.op
         if op == "AND":
             return bool(lv) and bool(rv)
@@ -471,10 +529,42 @@ def _eval_expr_concrete(e: Expr, env: dict[str, bool | int | float]) -> bool | i
         if op == "*":
             return lv * rv  # type: ignore[operator]
         if op == "/":
+            if (
+                isinstance(lv, int) and not isinstance(lv, bool)
+                and isinstance(rv, int) and not isinstance(rv, bool)
+                and rv > 0
+            ):
+                return lv // rv
             return lv / rv  # type: ignore[operator]
         if op == "MOD":
             return int(lv) % int(rv)
         raise ValueError(f"unsupported binary operator: {op!r}")
+    if isinstance(e, CallExpr):
+        fn = e.func.upper()
+        if fn == "PREV":
+            target_var = e.args[0]
+            assert isinstance(target_var, VarExpr)
+            if prev_env is None or target_var.name not in prev_env:
+                raise KeyError(f"PREV({target_var.name!r}) requires previous scan state")
+            return prev_env[target_var.name]
+        if fn == "ABS":
+            return abs(_eval_expr_concrete(e.args[0], env, prev_env))  # type: ignore[arg-type]
+        if fn == "MIN":
+            vals = [_eval_expr_concrete(a, env, prev_env) for a in e.args]
+            return min(vals)  # type: ignore[type-var]
+        if fn == "MAX":
+            vals = [_eval_expr_concrete(a, env, prev_env) for a in e.args]
+            return max(vals)  # type: ignore[type-var]
+        if fn == "LIMIT":
+            mn = _eval_expr_concrete(e.args[0], env, prev_env)
+            xv = _eval_expr_concrete(e.args[1], env, prev_env)
+            mx = _eval_expr_concrete(e.args[2], env, prev_env)
+            hi = mx if xv > mx else xv  # type: ignore[operator]
+            return mn if hi < mn else hi  # type: ignore[operator]
+        if fn == "SEL":
+            gb = bool(_eval_expr_concrete(e.args[0], env, prev_env))
+            return _eval_expr_concrete(e.args[2], env, prev_env) if gb else _eval_expr_concrete(e.args[1], env, prev_env)
+        raise ValueError(f"unsupported CallExpr function: {fn!r}")
     raise TypeError(f"unsupported expression node: {type(e).__name__}")
 
 
@@ -561,10 +651,11 @@ def replay_trace(
     input_names = {k for k, v in vars_map.items() if v.is_input}
     state_names = {k for k, v in vars_map.items() if not v.is_input}
 
-    state: dict[str, bool | int | float] = {
+    init_state: dict[str, bool | int | float] = {
         name: _coerce_concrete(vars_map[name].initial, vars_map[name].var_type)
         for name in state_names
     }
+    state: dict[str, bool | int | float] = dict(init_state)
     base_ast = parse_st_expr(invariant.expression)
     fault_ast = parse_st_expr(invariant.sustained_fault_expr) if invariant.sustained_fault_expr else None
     resp_ast = parse_st_expr(invariant.required_response_expr) if invariant.required_response_expr else None
@@ -608,7 +699,8 @@ def replay_trace(
             eval_env[name] = _coerce_concrete(step.inputs[name], vars_map[name].var_type)
         history_envs.append(eval_env)
 
-        holds = bool(_eval_expr_concrete(base_ast, eval_env))
+        prev_eval_env = history_envs[idx - 1] if idx > 0 else init_state
+        holds = bool(_eval_expr_concrete(base_ast, eval_env, prev_env=prev_eval_env))
         if fault_ast is not None and resp_ast is not None and invariant.sustained_scans > 1:
             if idx + 1 >= invariant.sustained_scans:
                 win = history_envs[idx - invariant.sustained_scans + 1 : idx + 1]
@@ -637,6 +729,7 @@ def _extract_sat_result(
     ctx: z3.Context,
     smt2: str,
     t0: float,
+    init_state: dict[str, Any] | None = None,
 ) -> BMCResult:
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     trace: list[ScanStep] = []
@@ -649,7 +742,7 @@ def _extract_sat_result(
             name: _extract_model_value(model, sym, vars_map[name].var_type)
             for name, sym in states_by_scan[t].items()
         }
-        inv_t = _invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx)
+        inv_t = _invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx, init_state=init_state)
         holds = z3.is_true(model.eval(inv_t, model_completion=True))
         trace.append(ScanStep(scan=t, inputs=in_vals, state=st_vals, invariant_holds=holds))
     return BMCResult(
@@ -701,12 +794,13 @@ def check_invariant(
     solver = z3.Solver(ctx=ctx)
     solver.set("timeout", 10000)
 
-    prev_state: dict[str, Any] = {}
+    init_state: dict[str, Any] = {}
     for name in state_names:
         decl = vars_map[name]
         s0 = _make_z3_var(f"{name}__init", decl.var_type, ctx)
         solver.add(s0 == _z3_lit(decl.initial, ctx, decl.var_type))
-        prev_state[name] = s0
+        init_state[name] = s0
+    prev_state: dict[str, Any] = dict(init_state)
 
     inputs_by_scan: list[dict[str, Any]] = []
     states_by_scan: list[dict[str, Any]] = []
@@ -743,7 +837,7 @@ def check_invariant(
             if t < invariant.min_scan:
                 continue
 
-            inv_t = _invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx)
+            inv_t = _invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx, init_state=init_state)
             solver.push()
             solver.add(z3.Not(inv_t))
             res = solver.check()
@@ -763,6 +857,7 @@ def check_invariant(
                     ctx,
                     smt2,
                     t0,
+                    init_state=init_state,
                 )
             if res == z3.unknown:
                 smt2 = solver.to_smt2()
@@ -823,7 +918,7 @@ def check_invariant(
 
     # Build deterministic full-horizon UNSAT SMT-LIB2 witness over 0..final_horizon-1
     violations = [
-        z3.Not(_invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx))
+        z3.Not(_invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx, init_state=init_state))
         for t in range(invariant.min_scan, final_horizon)
     ]
     solver.push()
