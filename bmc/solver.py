@@ -37,7 +37,7 @@ from .ir import (
 )
 
 BMCStatus = Literal["SAT", "UNSAT", "UNKNOWN"]
-BMCVerdict = Literal["VULNERABLE", "SAFE_BOUNDED", "UNKNOWN"]
+BMCVerdict = Literal["VULNERABLE", "SAFE_BOUNDED", "SAFE_INDUCTIVE", "UNKNOWN"]
 
 
 @dataclass(frozen=True)
@@ -251,7 +251,8 @@ def _exec_stmts(
             prev_cv = cur[cv_name]
             inc = prev_cv + z3.IntVal(1, ctx=ctx)
             if st.wrap_mod is not None and st.wrap_mod > 0:
-                inc = inc % z3.IntVal(st.wrap_mod, ctx=ctx)
+                wm = z3.IntVal(st.wrap_mod, ctx=ctx)
+                inc = z3.If(inc >= wm, z3.IntVal(0, ctx=ctx), inc)
             next_cv = z3.If(rst_b, z3.IntVal(0, ctx=ctx), z3.If(cu_b, inc, prev_cv))
             done = next_cv >= z3.IntVal(st.pv, ctx=ctx)
             cur[cv_name] = next_cv
@@ -359,80 +360,477 @@ def _invariant_expr_at_scan(
     return base_z3
 
 
+def _check_k_induction(
+    program: PLCProgram,
+    invariant: SafetyInvariant,
+    k_depth: int = 1,
+) -> tuple[bool, str]:
+    """Attempt a sound k-induction step proof for unbounded safety (all scans t >= 0).
+
+    Starts from an arbitrary unconstrained state s_0 (no initial-state assumptions),
+    assumes the invariant holds for scans 0..k_depth-1, and checks whether
+    NOT(invariant) at scan k_depth is UNSAT. Combined with a verified base case
+    for scans 0..k_depth-1 from init, UNSAT here proves the invariant holds for
+    all scan cycles t in [0, infinity).
+    """
+    if invariant.min_scan > 0 or invariant.sustained_scans > 1:
+        return False, ""
+
+    ctx = z3.Context()
+    solver = z3.Solver(ctx=ctx)
+    solver.set("timeout", 5000)
+
+    vars_map = program.variables
+    var_types = {k: v.var_type for k, v in vars_map.items()}
+    input_names = sorted(k for k, v in vars_map.items() if v.is_input)
+    state_names = sorted(k for k, v in vars_map.items() if not v.is_input)
+
+    # Arbitrary symbolic pre-state (unconstrained)
+    prev_state: dict[str, Any] = {
+        name: _make_z3_var(f"{name}__arb", vars_map[name].var_type, ctx)
+        for name in state_names
+    }
+
+    inputs_by_scan: list[dict[str, Any]] = []
+    states_by_scan: list[dict[str, Any]] = []
+
+    for t in range(k_depth + 1):
+        scan_inputs: dict[str, Any] = {}
+        for name in input_names:
+            decl = vars_map[name]
+            sym = _make_z3_var(f"{name}__in_{t}", decl.var_type, ctx)
+            if decl.min_val is not None:
+                solver.add(sym >= _z3_lit(decl.min_val, ctx, decl.var_type))
+            if decl.max_val is not None:
+                solver.add(sym <= _z3_lit(decl.max_val, ctx, decl.var_type))
+            scan_inputs[name] = sym
+
+        env = dict(prev_state)
+        env.update(scan_inputs)
+        after_env = _exec_stmts(program.statements, env, var_types, ctx)
+
+        scan_state: dict[str, Any] = {}
+        for name in state_names:
+            decl = vars_map[name]
+            st_sym = _make_z3_var(f"{name}__s_{t}", decl.var_type, ctx)
+            solver.add(st_sym == after_env[name])
+            scan_state[name] = st_sym
+
+        inputs_by_scan.append(scan_inputs)
+        states_by_scan.append(scan_state)
+        prev_state = scan_state
+
+    # Inductive hypothesis: invariant holds at scans 0..k_depth-1
+    for t in range(k_depth):
+        solver.add(_invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx))
+    # Negated inductive conclusion at scan k_depth
+    solver.add(z3.Not(_invariant_expr_at_scan(invariant, k_depth, inputs_by_scan, states_by_scan, ctx)))
+    smt2 = solver.to_smt2()
+    return (solver.check() == z3.unsat), smt2
+
+
+def _eval_expr_concrete(e: Expr, env: dict[str, bool | int | float]) -> bool | int | float:
+    """Solver-independent pure-Python evaluator for PLC expressions."""
+    if isinstance(e, LitExpr):
+        return e.value
+    if isinstance(e, VarExpr):
+        if e.name not in env:
+            raise KeyError(f"undeclared variable in concrete replay: {e.name!r}")
+        return env[e.name]
+    if isinstance(e, UnaryExpr):
+        sub = _eval_expr_concrete(e.operand, env)
+        if e.op == "NOT":
+            return not bool(sub)
+        return -sub  # type: ignore[operator]
+    if isinstance(e, BinExpr):
+        lv = _eval_expr_concrete(e.left, env)
+        rv = _eval_expr_concrete(e.right, env)
+        op = e.op
+        if op == "AND":
+            return bool(lv) and bool(rv)
+        if op == "OR":
+            return bool(lv) or bool(rv)
+        if op == "XOR":
+            return bool(lv) != bool(rv)
+        if op == "=":
+            return lv == rv
+        if op == "<>":
+            return lv != rv
+        if op == "<":
+            return lv < rv  # type: ignore[operator]
+        if op == "<=":
+            return lv <= rv  # type: ignore[operator]
+        if op == ">":
+            return lv > rv  # type: ignore[operator]
+        if op == ">=":
+            return lv >= rv  # type: ignore[operator]
+        if op == "+":
+            return lv + rv  # type: ignore[operator]
+        if op == "-":
+            return lv - rv  # type: ignore[operator]
+        if op == "*":
+            return lv * rv  # type: ignore[operator]
+        if op == "/":
+            return lv / rv  # type: ignore[operator]
+        if op == "MOD":
+            return int(lv) % int(rv)
+        raise ValueError(f"unsupported binary operator: {op!r}")
+    raise TypeError(f"unsupported expression node: {type(e).__name__}")
+
+
+def _coerce_concrete(val: bool | int | float, vtype: str) -> bool | int | float:
+    if vtype == "BOOL":
+        return bool(val)
+    if vtype == "REAL":
+        return float(val)
+    return int(val)
+
+
+def _exec_stmts_concrete(
+    stmts: tuple[Stmt, ...],
+    env: dict[str, bool | int | float],
+    var_types: dict[str, str],
+) -> dict[str, bool | int | float]:
+    """Solver-independent concrete PLC scan-cycle executor."""
+    cur = dict(env)
+    for st in stmts:
+        if isinstance(st, AssignStmt):
+            val = _eval_expr_concrete(st.expr, cur)
+            vtype = var_types.get(st.target, "BOOL" if isinstance(val, bool) else ("REAL" if isinstance(val, float) else "INT"))
+            cur[st.target] = _coerce_concrete(val, vtype)
+        elif isinstance(st, LatchStmt):
+            if bool(_eval_expr_concrete(st.cond, cur)):
+                cur[st.target] = st.latch_value
+        elif isinstance(st, IfStmt):
+            matched = False
+            for cond_expr, body in st.branches:
+                if bool(_eval_expr_concrete(cond_expr, cur)):
+                    cur = _exec_stmts_concrete(body, cur, var_types)
+                    matched = True
+                    break
+            if not matched and st.else_body:
+                cur = _exec_stmts_concrete(st.else_body, cur, var_types)
+        elif isinstance(st, TonStmt):
+            in_b = bool(_eval_expr_concrete(st.in_expr, cur))
+            acc_name = f"{st.name}_ACC"
+            next_acc = (int(cur[acc_name]) + 1) if in_b else 0
+            done = next_acc >= st.pt
+            cur[acc_name] = next_acc
+            cur[f"{st.name}_Q"] = done
+            cur[f"{st.name}_DN"] = done
+        elif isinstance(st, CtuStmt):
+            cu_b = bool(_eval_expr_concrete(st.cu_expr, cur))
+            rst_b = bool(_eval_expr_concrete(st.reset_expr, cur))
+            cv_name = f"{st.name}_CV"
+            acc_name = f"{st.name}_ACC"
+            prev_cv = int(cur[cv_name])
+            if rst_b:
+                next_cv = 0
+            elif cu_b:
+                next_cv = prev_cv + 1
+                if st.wrap_mod is not None and st.wrap_mod > 0:
+                    next_cv = next_cv % st.wrap_mod
+            else:
+                next_cv = prev_cv
+            done = next_cv >= st.pv
+            cur[cv_name] = next_cv
+            cur[acc_name] = next_cv
+            cur[f"{st.name}_Q"] = done
+            cur[f"{st.name}_DN"] = done
+        else:
+            raise TypeError(f"unsupported statement node: {type(st).__name__}")
+    return cur
+
+
+def replay_trace(
+    program: PLCProgram,
+    invariant: SafetyInvariant,
+    trace: tuple[ScanStep, ...] | list[ScanStep],
+) -> bool:
+    """Independently replay a Z3 counterexample trace on a concrete Python PLC simulator.
+
+    Confirms 100% witness soundness without relying on Z3:
+      1. Every declared input satisfies declared min_val/max_val bounds.
+      2. Every scan's concrete post-state matches ScanStep.state.
+      3. The safety invariant concretely evaluates to FALSE at a scan >= min_scan.
+    """
+    if not trace:
+        return False
+    vars_map = program.variables
+    var_types = {k: v.var_type for k, v in vars_map.items()}
+    input_names = {k for k, v in vars_map.items() if v.is_input}
+    state_names = {k for k, v in vars_map.items() if not v.is_input}
+
+    state: dict[str, bool | int | float] = {
+        name: _coerce_concrete(vars_map[name].initial, vars_map[name].var_type)
+        for name in state_names
+    }
+    base_ast = parse_st_expr(invariant.expression)
+    fault_ast = parse_st_expr(invariant.sustained_fault_expr) if invariant.sustained_fault_expr else None
+    resp_ast = parse_st_expr(invariant.required_response_expr) if invariant.required_response_expr else None
+
+    history_envs: list[dict[str, bool | int | float]] = []
+    saw_violation = False
+
+    for idx, step in enumerate(trace):
+        if step.scan != idx:
+            return False
+        if not input_names.issubset(step.inputs.keys()):
+            return False
+        for name in input_names:
+            decl = vars_map[name]
+            val = step.inputs[name]
+            if decl.min_val is not None and val < decl.min_val:  # type: ignore[operator]
+                return False
+            if decl.max_val is not None and val > decl.max_val:  # type: ignore[operator]
+                return False
+
+        env = dict(state)
+        for name in input_names:
+            env[name] = _coerce_concrete(step.inputs[name], vars_map[name].var_type)
+        after = _exec_stmts_concrete(program.statements, env, var_types)
+        state = {name: after[name] for name in state_names}
+
+        for name in state_names:
+            if name not in step.state:
+                return False
+            expected_v = step.state[name]
+            actual_v = state[name]
+            if vars_map[name].var_type == "REAL":
+                if abs(float(actual_v) - float(expected_v)) > 1e-2:
+                    return False
+            else:
+                if actual_v != expected_v:
+                    return False
+
+        eval_env = dict(state)
+        for name in input_names:
+            eval_env[name] = _coerce_concrete(step.inputs[name], vars_map[name].var_type)
+        history_envs.append(eval_env)
+
+        holds = bool(_eval_expr_concrete(base_ast, eval_env))
+        if fault_ast is not None and resp_ast is not None and invariant.sustained_scans > 1:
+            if idx + 1 >= invariant.sustained_scans:
+                win = history_envs[idx - invariant.sustained_scans + 1 : idx + 1]
+                all_fault = all(bool(_eval_expr_concrete(fault_ast, e)) for e in win)
+                resp_ok = bool(_eval_expr_concrete(resp_ast, eval_env))
+                if all_fault and not resp_ok:
+                    holds = False
+
+        if holds != step.invariant_holds:
+            return False
+        if idx >= invariant.min_scan and not holds:
+            saw_violation = True
+
+    return saw_violation
+
+
+def _extract_sat_result(
+    program: PLCProgram,
+    invariant: SafetyInvariant,
+    model: z3.ModelRef,
+    k: int,
+    effective_max_scans: int,
+    inputs_by_scan: list[dict[str, Any]],
+    states_by_scan: list[dict[str, Any]],
+    vars_map: dict[str, VarDecl],
+    ctx: z3.Context,
+    smt2: str,
+    t0: float,
+) -> BMCResult:
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    trace: list[ScanStep] = []
+    for t in range(k):
+        in_vals = {
+            name: _extract_model_value(model, sym, vars_map[name].var_type)
+            for name, sym in inputs_by_scan[t].items()
+        }
+        st_vals = {
+            name: _extract_model_value(model, sym, vars_map[name].var_type)
+            for name, sym in states_by_scan[t].items()
+        }
+        inv_t = _invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx)
+        holds = z3.is_true(model.eval(inv_t, model_completion=True))
+        trace.append(ScanStep(scan=t, inputs=in_vals, state=st_vals, invariant_holds=holds))
+    return BMCResult(
+        controller_id=program.controller_id,
+        fmt=program.fmt,
+        invariant_id=invariant.id,
+        attack_class=invariant.attack_class,
+        status="SAT",
+        verdict="VULNERABLE",
+        max_scans=effective_max_scans,
+        violation_scan=k - 1,
+        solve_time_ms=elapsed_ms,
+        program_sha256=program.source_sha256,
+        smt2_sha256=hashlib.sha256(smt2.encode("utf-8")).hexdigest(),
+        smt2_query=smt2,
+        trace=tuple(trace),
+    )
+
+
 def check_invariant(
     program: PLCProgram,
     invariant: SafetyInvariant,
     max_scans: int = 8,
+    *,
+    adaptive: bool = False,
+    max_adaptive_scans: int = 24,
+    k_induction: bool = False,
 ) -> BMCResult:
-    """Run incremental Z3 Bounded Model Checking on a PLCProgram up to max_scans."""
+    """Run incremental Z3 Bounded Model Checking on a PLCProgram.
+
+    Uses a single incremental z3.Solver with push/pop per scan cycle (O(k)
+    unrolling instead of O(k^2) rebuilds).
+
+    When k_induction=True (or adaptive=True), attempts a sound k-induction step
+    after proving the base horizon UNSAT; if the inductive step is UNSAT,
+    certifies unbounded safety (verdict="SAFE_INDUCTIVE", status="UNSAT").
+
+    When adaptive=True and the property is not inductive within max_scans,
+    automatically deepens up to max_adaptive_scans to catch deep multi-cycle
+    faults (e.g., delayed timers, slow ramps, modular counter wraparounds).
+    """
     t0 = time.perf_counter()
-    last_smt2 = ""
+    vars_map = program.variables
+    var_types = {k: v.var_type for k, v in vars_map.items()}
+    input_names = sorted(k for k, v in vars_map.items() if v.is_input)
+    state_names = sorted(k for k, v in vars_map.items() if not v.is_input)
 
-    for k in range(max(1, invariant.min_scan + 1), max_scans + 1):
-        ctx, solver, inputs_by_scan, states_by_scan, vars_map = _build_unrolled_system(program, k)
-        inv_k = _invariant_expr_at_scan(invariant, k - 1, inputs_by_scan, states_by_scan, ctx)
-        solver.add(z3.Not(inv_k))
-        smt2 = solver.to_smt2()
-        last_smt2 = smt2
-        res = solver.check()
+    ctx = z3.Context()
+    solver = z3.Solver(ctx=ctx)
+    solver.set("timeout", 10000)
 
-        if res == z3.sat:
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            model = solver.model()
-            trace: list[ScanStep] = []
-            for t in range(k):
-                in_vals = {
-                    name: _extract_model_value(model, sym, vars_map[name].var_type)
-                    for name, sym in inputs_by_scan[t].items()
-                }
-                st_vals = {
-                    name: _extract_model_value(model, sym, vars_map[name].var_type)
-                    for name, sym in states_by_scan[t].items()
-                }
-                inv_t = _invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx)
-                holds = z3.is_true(model.eval(inv_t, model_completion=True))
-                trace.append(ScanStep(scan=t, inputs=in_vals, state=st_vals, invariant_holds=holds))
-            return BMCResult(
-                controller_id=program.controller_id,
-                fmt=program.fmt,
-                invariant_id=invariant.id,
-                attack_class=invariant.attack_class,
-                status="SAT",
-                verdict="VULNERABLE",
-                max_scans=max_scans,
-                violation_scan=k - 1,
-                solve_time_ms=elapsed_ms,
-                program_sha256=program.source_sha256,
-                smt2_sha256=hashlib.sha256(smt2.encode("utf-8")).hexdigest(),
-                smt2_query=smt2,
-                trace=tuple(trace),
-            )
-        if res == z3.unknown:
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            return BMCResult(
-                controller_id=program.controller_id,
-                fmt=program.fmt,
-                invariant_id=invariant.id,
-                attack_class=invariant.attack_class,
-                status="UNKNOWN",
-                verdict="UNKNOWN",
-                max_scans=max_scans,
-                violation_scan=None,
-                solve_time_ms=elapsed_ms,
-                program_sha256=program.source_sha256,
-                smt2_sha256=hashlib.sha256(smt2.encode("utf-8")).hexdigest(),
-                smt2_query=smt2,
-            )
+    prev_state: dict[str, Any] = {}
+    for name in state_names:
+        decl = vars_map[name]
+        s0 = _make_z3_var(f"{name}__init", decl.var_type, ctx)
+        solver.add(s0 == _z3_lit(decl.initial, ctx, decl.var_type))
+        prev_state[name] = s0
 
-    # Build full-horizon UNSAT SMT-LIB2 witness over all scans 0..max_scans-1
-    ctx, full_solver, inputs_by_scan, states_by_scan, _ = _build_unrolled_system(program, max_scans)
+    inputs_by_scan: list[dict[str, Any]] = []
+    states_by_scan: list[dict[str, Any]] = []
+
+    def _unroll_and_check_until(target_scans: int) -> BMCResult | None:
+        nonlocal prev_state
+        start_t = len(inputs_by_scan)
+        for t in range(start_t, target_scans):
+            scan_inputs: dict[str, Any] = {}
+            for name in input_names:
+                decl = vars_map[name]
+                sym = _make_z3_var(f"{name}__in_{t}", decl.var_type, ctx)
+                if decl.min_val is not None:
+                    solver.add(sym >= _z3_lit(decl.min_val, ctx, decl.var_type))
+                if decl.max_val is not None:
+                    solver.add(sym <= _z3_lit(decl.max_val, ctx, decl.var_type))
+                scan_inputs[name] = sym
+
+            env = dict(prev_state)
+            env.update(scan_inputs)
+            after_env = _exec_stmts(program.statements, env, var_types, ctx)
+
+            scan_state: dict[str, Any] = {}
+            for name in state_names:
+                decl = vars_map[name]
+                st_sym = _make_z3_var(f"{name}__s_{t}", decl.var_type, ctx)
+                solver.add(st_sym == after_env[name])
+                scan_state[name] = st_sym
+
+            inputs_by_scan.append(scan_inputs)
+            states_by_scan.append(scan_state)
+            prev_state = scan_state
+
+            if t < invariant.min_scan:
+                continue
+
+            inv_t = _invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx)
+            solver.push()
+            solver.add(z3.Not(inv_t))
+            res = solver.check()
+            if res == z3.sat:
+                smt2 = solver.to_smt2()
+                model = solver.model()
+                solver.pop()
+                return _extract_sat_result(
+                    program,
+                    invariant,
+                    model,
+                    t + 1,
+                    target_scans,
+                    inputs_by_scan,
+                    states_by_scan,
+                    vars_map,
+                    ctx,
+                    smt2,
+                    t0,
+                )
+            if res == z3.unknown:
+                smt2 = solver.to_smt2()
+                solver.pop()
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                return BMCResult(
+                    controller_id=program.controller_id,
+                    fmt=program.fmt,
+                    invariant_id=invariant.id,
+                    attack_class=invariant.attack_class,
+                    status="UNKNOWN",
+                    verdict="UNKNOWN",
+                    max_scans=target_scans,
+                    violation_scan=None,
+                    solve_time_ms=elapsed_ms,
+                    program_sha256=program.source_sha256,
+                    smt2_sha256=hashlib.sha256(smt2.encode("utf-8")).hexdigest(),
+                    smt2_query=smt2,
+                )
+            solver.pop()
+        return None
+
+    # Phase A: Base horizon up to max_scans
+    base_hit = _unroll_and_check_until(max_scans)
+    if base_hit is not None:
+        return base_hit
+
+    # Phase B: Sound k-induction check (1-induction, then 2-induction if base >= 2)
+    if (k_induction or adaptive) and max_scans >= 1:
+        for k_ind in (1, 2):
+            if k_ind > max_scans:
+                break
+            proved, ind_smt2 = _check_k_induction(program, invariant, k_depth=k_ind)
+            if proved:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                return BMCResult(
+                    controller_id=program.controller_id,
+                    fmt=program.fmt,
+                    invariant_id=invariant.id,
+                    attack_class=invariant.attack_class,
+                    status="UNSAT",
+                    verdict="SAFE_INDUCTIVE",
+                    max_scans=max_scans,
+                    violation_scan=None,
+                    solve_time_ms=elapsed_ms,
+                    program_sha256=program.source_sha256,
+                    smt2_sha256=hashlib.sha256(ind_smt2.encode("utf-8")).hexdigest(),
+                    smt2_query=ind_smt2,
+                )
+
+    # Phase C: Adaptive bound deepening for non-inductive deep-cycle systems
+    final_horizon = max_scans
+    if adaptive and max_adaptive_scans > max_scans:
+        final_horizon = max_adaptive_scans
+        deep_hit = _unroll_and_check_until(final_horizon)
+        if deep_hit is not None:
+            return deep_hit
+
+    # Build deterministic full-horizon UNSAT SMT-LIB2 witness over 0..final_horizon-1
     violations = [
         z3.Not(_invariant_expr_at_scan(invariant, t, inputs_by_scan, states_by_scan, ctx))
-        for t in range(invariant.min_scan, max_scans)
+        for t in range(invariant.min_scan, final_horizon)
     ]
-    full_solver.add(z3.Or(*violations))
-    smt2 = full_solver.to_smt2()
-    final_res = full_solver.check()
+    solver.push()
+    solver.add(z3.Or(*violations))
+    smt2 = solver.to_smt2()
+    final_res = solver.check()
+    solver.pop()
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     if final_res != z3.unsat:
         return BMCResult(
@@ -442,7 +840,7 @@ def check_invariant(
             attack_class=invariant.attack_class,
             status="UNKNOWN",
             verdict="UNKNOWN",
-            max_scans=max_scans,
+            max_scans=final_horizon,
             violation_scan=None,
             solve_time_ms=elapsed_ms,
             program_sha256=program.source_sha256,
@@ -456,7 +854,7 @@ def check_invariant(
         attack_class=invariant.attack_class,
         status="UNSAT",
         verdict="SAFE_BOUNDED",
-        max_scans=max_scans,
+        max_scans=final_horizon,
         violation_scan=None,
         solve_time_ms=elapsed_ms,
         program_sha256=program.source_sha256,

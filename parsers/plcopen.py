@@ -54,10 +54,34 @@ def _extract_plcopen(source: str | bytes | Path) -> dict:
             logic_parts.append(f"POU:{pname}|TYPE:{ptype}")
             for sub in el.iter():
                 sname = local_name(sub.tag)
-                if sname == "xhtml" and sub.text and sub.text.strip():
-                    logic_parts.append(f"BODY:{sub.text.strip()}")
-                elif sname == "expression" and sub.text and sub.text.strip():
-                    logic_parts.append(f"EXPR:{sub.text.strip()}")
+                if sname in ("localVars", "inputVars", "outputVars"):
+                    for var in sub:
+                        if local_name(var.tag) != "variable":
+                            continue
+                        vname = var.attrib.get("name")
+                        if not vname:
+                            continue
+                        doc_text = ""
+                        val = None
+                        for vsub in var.iter():
+                            vsname = local_name(vsub.tag)
+                            if vsname == "simpleValue" and "value" in vsub.attrib:
+                                val = parse_scalar(vsub.attrib["value"])
+                            elif vsname == "documentation":
+                                doc_text = "".join(vsub.itertext()).strip()
+                        if val is not None:
+                            key = f"{pname}.{vname}" if pname else vname
+                            tags[key] = val
+                            if "[safety]" in doc_text.lower() or var.attrib.get("safety", "").lower() == "true":
+                                safety_tags.append(key)
+                elif sname == "xhtml":
+                    txt = "".join(sub.itertext()).strip()
+                    if txt:
+                        logic_parts.append(f"BODY:{txt}")
+                elif sname == "expression":
+                    txt = "".join(sub.itertext()).strip()
+                    if txt:
+                        logic_parts.append(f"EXPR:{txt}")
         elif ename == "globalVars":
             for var in el:
                 if local_name(var.tag) != "variable":

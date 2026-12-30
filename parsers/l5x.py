@@ -42,44 +42,52 @@ def _extract_l5x(source: str | bytes | Path) -> dict:
 
     tags: dict = {}
     safety_tags: list[str] = []
+    raw_aliases: dict[str, str] = {}
+
+    def _collect_tags(tags_container, prefix: str = "") -> None:
+        for tag_el in tags_container:
+            if local_name(tag_el.tag) != "Tag":
+                continue
+            name = tag_el.attrib.get("Name")
+            if not name:
+                continue
+            full_name = f"{prefix}{name}" if prefix else name
+            alias_for = tag_el.attrib.get("AliasFor")
+            if alias_for:
+                raw_aliases[full_name] = alias_for.strip()
+            desc_text = ""
+            val = None
+            for sub in tag_el:
+                sname = local_name(sub.tag)
+                if sname == "Description" and sub.text:
+                    desc_text = sub.text.strip()
+                elif sname == "Data":
+                    fmt = sub.attrib.get("Format", "")
+                    if fmt == "Decorated" or val is None:
+                        for dv in sub.iter():
+                            dname = local_name(dv.tag)
+                            if dname == "DataValue" and "Value" in dv.attrib:
+                                val = parse_scalar(dv.attrib["Value"])
+                                break
+                            if dname == "DataValueMember" and "Value" in dv.attrib:
+                                mname = dv.attrib.get("Name")
+                                if mname:
+                                    tags[f"{full_name}.{mname}"] = parse_scalar(dv.attrib["Value"])
+            if val is not None:
+                tags[full_name] = val
+            elif "Value" in tag_el.attrib:
+                tags[full_name] = parse_scalar(tag_el.attrib["Value"])
+            is_safety = (
+                tag_el.attrib.get("Safety", "").lower() == "true"
+                or tag_el.attrib.get("Class", "").lower() == "safety"
+                or "[safety]" in desc_text.lower()
+            )
+            if is_safety and full_name in tags:
+                safety_tags.append(full_name)
 
     for child in ctrl:
         if local_name(child.tag) == "Tags":
-            for tag_el in child:
-                if local_name(tag_el.tag) != "Tag":
-                    continue
-                name = tag_el.attrib.get("Name")
-                if not name:
-                    continue
-                desc_text = ""
-                val = None
-                for sub in tag_el:
-                    sname = local_name(sub.tag)
-                    if sname == "Description" and sub.text:
-                        desc_text = sub.text.strip()
-                    elif sname == "Data":
-                        fmt = sub.attrib.get("Format", "")
-                        if fmt == "Decorated" or val is None:
-                            for dv in sub.iter():
-                                dname = local_name(dv.tag)
-                                if dname == "DataValue" and "Value" in dv.attrib:
-                                    val = parse_scalar(dv.attrib["Value"])
-                                    break
-                                if dname == "DataValueMember" and "Value" in dv.attrib:
-                                    mname = dv.attrib.get("Name")
-                                    if mname:
-                                        tags[f"{name}.{mname}"] = parse_scalar(dv.attrib["Value"])
-                if val is not None:
-                    tags[name] = val
-                elif "Value" in tag_el.attrib:
-                    tags[name] = parse_scalar(tag_el.attrib["Value"])
-                is_safety = (
-                    tag_el.attrib.get("Safety", "").lower() == "true"
-                    or tag_el.attrib.get("Class", "").lower() == "safety"
-                    or "[safety]" in desc_text.lower()
-                )
-                if is_safety and name in tags:
-                    safety_tags.append(name)
+            _collect_tags(child)
 
     logic_parts: list[str] = []
     for child in ctrl:
@@ -89,7 +97,11 @@ def _extract_l5x(source: str | bytes | Path) -> dict:
                     continue
                 pname = prog.attrib.get("Name", "")
                 for psub in prog:
-                    if local_name(psub.tag) != "Routines":
+                    psname = local_name(psub.tag)
+                    if psname == "Tags":
+                        _collect_tags(psub, prefix=f"{pname}." if pname else "")
+                        continue
+                    if psname != "Routines":
                         continue
                     for rt in psub:
                         if local_name(rt.tag) != "Routine":
@@ -101,6 +113,17 @@ def _extract_l5x(source: str | bytes | Path) -> dict:
                             ename = local_name(el.tag)
                             if ename in ("Text", "Line") and el.text:
                                 logic_parts.append(f"{ename}:{el.text.strip()}")
+
+    # Reject circular AliasFor chains
+    for alias in raw_aliases:
+        cur = alias
+        seen = {cur}
+        while cur in raw_aliases:
+            nxt = raw_aliases[cur]
+            if nxt in seen:
+                raise ParseError(f"circular AliasFor chain involving {alias!r} -> {nxt!r}")
+            seen.add(nxt)
+            cur = nxt
 
     if not logic_parts:
         logic_parts.append(f"EMPTY_LOGIC:{controller_id}:{firmware}")

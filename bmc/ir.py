@@ -110,6 +110,7 @@ class PLCProgram:
     statements: tuple[Stmt, ...]
     source_sha256: str
     raw_logic: tuple[str, ...] = field(default_factory=tuple)
+    aliases: dict[str, str] = field(default_factory=dict)
 
 
 _ST_TOKEN_RE = re.compile(
@@ -660,7 +661,133 @@ def _raw_bytes(source: str | bytes | Path) -> bytes:
     return source
 
 
-def compile_l5x(source: str | bytes | Path) -> PLCProgram:
+def _resolve_aliases(raw_aliases: dict[str, str]) -> dict[str, str]:
+    """Resolve transitive L5X AliasFor chains (A -> B -> C) with cycle detection."""
+    resolved: dict[str, str] = {}
+    for alias in raw_aliases:
+        cur = alias
+        seen: set[str] = {cur}
+        while cur in raw_aliases:
+            nxt = raw_aliases[cur]
+            if nxt in seen:
+                raise ParseError(f"circular AliasFor chain detected involving {alias!r} -> {nxt!r}")
+            seen.add(nxt)
+            cur = nxt
+        resolved[alias] = cur
+    return resolved
+
+
+def _rewrite_expr_aliases(e: Expr, aliases: dict[str, str]) -> Expr:
+    if not aliases:
+        return e
+    if isinstance(e, VarExpr):
+        return VarExpr(aliases.get(e.name, e.name))
+    if isinstance(e, UnaryExpr):
+        return UnaryExpr(e.op, _rewrite_expr_aliases(e.operand, aliases))
+    if isinstance(e, BinExpr):
+        return BinExpr(
+            e.op,
+            _rewrite_expr_aliases(e.left, aliases),
+            _rewrite_expr_aliases(e.right, aliases),
+        )
+    return e
+
+
+def _rewrite_stmt_aliases(s: Stmt, aliases: dict[str, str]) -> Stmt:
+    if not aliases:
+        return s
+    if isinstance(s, AssignStmt):
+        return AssignStmt(
+            target=aliases.get(s.target, s.target),
+            expr=_rewrite_expr_aliases(s.expr, aliases),
+        )
+    if isinstance(s, LatchStmt):
+        return LatchStmt(
+            target=aliases.get(s.target, s.target),
+            cond=_rewrite_expr_aliases(s.cond, aliases),
+            latch_value=s.latch_value,
+        )
+    if isinstance(s, IfStmt):
+        branches = tuple(
+            (_rewrite_expr_aliases(c, aliases), tuple(_rewrite_stmt_aliases(st, aliases) for st in body))
+            for c, body in s.branches
+        )
+        else_body = tuple(_rewrite_stmt_aliases(st, aliases) for st in s.else_body)
+        return IfStmt(branches=branches, else_body=else_body)
+    if isinstance(s, TonStmt):
+        return TonStmt(
+            name=aliases.get(s.name, s.name),
+            in_expr=_rewrite_expr_aliases(s.in_expr, aliases),
+            pt=s.pt,
+        )
+    if isinstance(s, CtuStmt):
+        return CtuStmt(
+            name=aliases.get(s.name, s.name),
+            cu_expr=_rewrite_expr_aliases(s.cu_expr, aliases),
+            reset_expr=_rewrite_expr_aliases(s.reset_expr, aliases),
+            pv=s.pv,
+            wrap_mod=s.wrap_mod,
+        )
+    return s
+
+
+def _parse_l5x_tags_container(
+    tags_el: Any,
+    variables: dict[str, VarDecl],
+    raw_aliases: dict[str, str],
+) -> None:
+    """Parse an L5X <Tags> container (controller-scoped or program-scoped)."""
+    for tag_el in tags_el:
+        if local_name(tag_el.tag) != "Tag":
+            continue
+        name = tag_el.attrib.get("Name")
+        if not name:
+            continue
+        alias_for = tag_el.attrib.get("AliasFor")
+        if alias_for:
+            raw_aliases[name] = alias_for.strip()
+            continue
+        vtype = _map_plc_type(tag_el.attrib.get("DataType", "INT"))
+        desc = ""
+        val: Any = False if vtype == "BOOL" else (0.0 if vtype == "REAL" else 0)
+        for sub in tag_el:
+            sname = local_name(sub.tag)
+            if sname == "Description" and sub.text:
+                desc = sub.text.strip()
+            elif sname == "Data":
+                for dv in sub.iter():
+                    if local_name(dv.tag) == "DataValue" and "Value" in dv.attrib:
+                        parsed = parse_scalar(dv.attrib["Value"])
+                        if vtype == "BOOL":
+                            val = bool(parsed)
+                        elif vtype == "REAL":
+                            val = float(parsed)
+                        else:
+                            val = int(parsed)
+        lo, hi, desc_in = _parse_bounds_from_desc(desc)
+        usage = tag_el.attrib.get("Usage", "").lower()
+        is_input = desc_in or usage == "input"
+        is_safety = (
+            tag_el.attrib.get("Safety", "").lower() == "true"
+            or "[SAFETY]" in desc.upper()
+        )
+        variables[name] = VarDecl(
+            name=name,
+            var_type=vtype,
+            initial=val,
+            is_input=is_input,
+            is_safety=is_safety,
+            min_val=lo,
+            max_val=hi,
+        )
+
+
+def compile_l5x(
+    source: str | bytes | Path,
+    *,
+    resolve_aliases: bool = True,
+    include_program_tags: bool = True,
+) -> PLCProgram:
     """Compile a Rockwell Studio 5000 L5X XML export into a PLCProgram IR."""
     raw = _raw_bytes(source)
     src_hash = hashlib.sha256(raw).hexdigest()
@@ -674,77 +801,47 @@ def compile_l5x(source: str | bytes | Path) -> PLCProgram:
 
     controller_id = ctrl.attrib.get("Name") or root.attrib.get("TargetName") or "L5X-CONTROLLER"
     variables: dict[str, VarDecl] = {}
+    raw_aliases: dict[str, str] = {}
     statements: list[Stmt] = []
     raw_logic: list[str] = []
 
     for child in ctrl:
         cname = local_name(child.tag)
         if cname == "Tags":
-            for tag_el in child:
-                if local_name(tag_el.tag) != "Tag":
-                    continue
-                name = tag_el.attrib.get("Name")
-                if not name:
-                    continue
-                vtype = _map_plc_type(tag_el.attrib.get("DataType", "INT"))
-                desc = ""
-                val: Any = False if vtype == "BOOL" else (0.0 if vtype == "REAL" else 0)
-                for sub in tag_el:
-                    sname = local_name(sub.tag)
-                    if sname == "Description" and sub.text:
-                        desc = sub.text.strip()
-                    elif sname == "Data":
-                        for dv in sub.iter():
-                            if local_name(dv.tag) == "DataValue" and "Value" in dv.attrib:
-                                parsed = parse_scalar(dv.attrib["Value"])
-                                if vtype == "BOOL":
-                                    val = bool(parsed)
-                                elif vtype == "REAL":
-                                    val = float(parsed)
-                                else:
-                                    val = int(parsed)
-                lo, hi, desc_in = _parse_bounds_from_desc(desc)
-                usage = tag_el.attrib.get("Usage", "").lower()
-                is_input = desc_in or usage == "input"
-                is_safety = (
-                    tag_el.attrib.get("Safety", "").lower() == "true"
-                    or "[SAFETY]" in desc.upper()
-                )
-                variables[name] = VarDecl(
-                    name=name,
-                    var_type=vtype,
-                    initial=val,
-                    is_input=is_input,
-                    is_safety=is_safety,
-                    min_val=lo,
-                    max_val=hi,
-                )
+            _parse_l5x_tags_container(child, variables, raw_aliases)
         elif cname == "Programs":
             for prog in child:
                 if local_name(prog.tag) != "Program":
                     continue
                 for sub in prog:
-                    if local_name(sub.tag) != "Routines":
-                        continue
-                    for routine in sub:
-                        if local_name(routine.tag) != "Routine":
-                            continue
-                        rtype = routine.attrib.get("Type", "RLL").upper()
-                        if rtype == "RLL":
-                            for el in routine.iter():
-                                if local_name(el.tag) == "Text" and el.text and el.text.strip():
-                                    txt = el.text.strip()
-                                    raw_logic.append(txt)
-                                    statements.extend(parse_rll_rung(txt))
-                        elif rtype == "ST":
-                            lines: list[str] = []
-                            for el in routine.iter():
-                                if local_name(el.tag) == "Line" and el.text is not None:
-                                    lines.append(el.text)
-                            st_src = "\n".join(lines).strip()
-                            if st_src:
-                                raw_logic.append(st_src)
-                                statements.extend(parse_st_program(st_src))
+                    sname = local_name(sub.tag)
+                    if sname == "Tags" and include_program_tags:
+                        _parse_l5x_tags_container(sub, variables, raw_aliases)
+                    elif sname == "Routines":
+                        for routine in sub:
+                            if local_name(routine.tag) != "Routine":
+                                continue
+                            rtype = routine.attrib.get("Type", "RLL").upper()
+                            if rtype == "RLL":
+                                for el in routine.iter():
+                                    if local_name(el.tag) == "Text" and el.text and el.text.strip():
+                                        txt = el.text.strip()
+                                        raw_logic.append(txt)
+                                        statements.extend(parse_rll_rung(txt))
+                            elif rtype == "ST":
+                                lines: list[str] = []
+                                for el in routine.iter():
+                                    if local_name(el.tag) == "Line" and el.text is not None:
+                                        lines.append(el.text)
+                                st_src = "\n".join(lines).strip()
+                                if st_src:
+                                    raw_logic.append(st_src)
+                                    statements.extend(parse_st_program(st_src))
+
+    resolved_aliases: dict[str, str] = {}
+    if resolve_aliases and raw_aliases:
+        resolved_aliases = _resolve_aliases(raw_aliases)
+        statements = [_rewrite_stmt_aliases(st, resolved_aliases) for st in statements]
 
     written, read, inferred = _collect_written_and_read(statements)
     for name in sorted(written | read):
@@ -765,6 +862,7 @@ def compile_l5x(source: str | bytes | Path) -> PLCProgram:
         statements=tuple(statements),
         source_sha256=src_hash,
         raw_logic=tuple(raw_logic),
+        aliases=resolved_aliases,
     )
 
 
@@ -800,8 +898,10 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
                     vtype = _map_plc_type(sname)
                 elif sname == "simpleValue" and "value" in sub.attrib:
                     val = parse_scalar(sub.attrib["value"])
-                elif sname == "xhtml" and sub.text:
-                    doc = sub.text.strip()
+                elif sname in ("xhtml", "documentation"):
+                    txt = "".join(sub.itertext()).strip()
+                    if txt:
+                        doc = txt
             if val is None:
                 val = False if vtype == "BOOL" else (0.0 if vtype == "REAL" else 0)
             elif vtype == "BOOL":
@@ -823,10 +923,11 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
             )
         elif ename == "ST":
             for sub in el.iter():
-                if local_name(sub.tag) == "xhtml" and sub.text and sub.text.strip():
-                    st_src = sub.text.strip()
-                    raw_logic.append(st_src)
-                    statements.extend(parse_st_program(st_src))
+                if local_name(sub.tag) == "xhtml":
+                    st_src = "".join(sub.itertext()).strip()
+                    if st_src:
+                        raw_logic.append(st_src)
+                        statements.extend(parse_st_program(st_src))
 
     written, read, inferred = _collect_written_and_read(statements)
     for name in sorted(written | read):
@@ -850,13 +951,22 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
     )
 
 
-def compile_plc(source: str | bytes | Path) -> PLCProgram:
+def compile_plc(
+    source: str | bytes | Path,
+    *,
+    resolve_aliases: bool = True,
+    include_program_tags: bool = True,
+) -> PLCProgram:
     """Auto-detect L5X vs PLCopen XML and compile into PLCProgram IR."""
     raw = _raw_bytes(source)
     root = safe_parse_xml(raw)
     tag = local_name(root.tag)
     if tag == "RSLogix5000Content":
-        return compile_l5x(raw)
+        return compile_l5x(
+            raw,
+            resolve_aliases=resolve_aliases,
+            include_program_tags=include_program_tags,
+        )
     if tag == "project":
         return compile_plcopen(raw)
     raise ParseError(f"unsupported PLC XML root element: {tag!r}")
