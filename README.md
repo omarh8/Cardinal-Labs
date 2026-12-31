@@ -19,7 +19,7 @@ Z3 benchmark on CPU:
 git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && python3 -m venv .v && .v/bin/pip install -r requirements.txt pytest && .v/bin/pytest -q && .v/bin/python benchmark/murder_board.py
 ```
 
-Expected result on `main`: **201/201 tests passing** (177 in `tests/` and 24 in
+Expected result on `main`: **227/227 tests passing** (203 in `tests/` and 24 in
 `benchmark/tests/`), plus 217/217 subtests passing, and 60/60 self-authored
 synthetic cases matching their
 expected Z3 verdicts. The 60-case result is a deterministic checker
@@ -120,7 +120,7 @@ It is the piece of the plan that exists today, and it is meant to serve as:
 | Item | Status |
 |---|---|
 | OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.11.0-defense`) |
-| Z3 multi-scan bounded model checker ([`bmc/`](bmc/)) and 60-case synthetic suite | **Implemented and shipped** in this repository (`v0.11.0-defense`) as optional Check C5. Checks supplied safety invariants over multiple scan cycles, including IEC 61131-3 function blocks, L5X UDTs and AOIs, and whole-structure aliases |
+| Z3 multi-scan bounded model checker ([`bmc/`](bmc/)) and 60-case synthetic suite | **Implemented and shipped** in this repository (`v0.11.0-defense`) as optional Check C5. Checks supplied safety invariants over multiple scan cycles, including IEC 61131-3 function blocks, L5X UDTs and AOIs, and whole-structure aliases. On `main` (unreleased): fixed-width integer semantics (wraparound, truncating division, MOD sign, division-by-zero faults) |
 | Modbus/DNP3 register-map verifier ([`parsers/register_map.py`](parsers/register_map.py)) | **Implemented and shipped** in this repository (`v0.11.0-defense`) as optional Check C6, including cross-artifact checks between PLC programs and Modbus/DNP3 register maps |
 | Cryptographic migration readiness ([`crypto_policy.py`](crypto_policy.py)) | **Implemented and shipped** in this repository (`v0.11.0-defense`) as part of advisory Check C4, including signing-metadata provenance and a read-only migration inventory |
 | Cardinal-Bench synthetic benchmark | **Implemented** (see limits below) |
@@ -148,6 +148,14 @@ certification.
   which fall inside the default 600 s clock tolerance.
 - **Controller-logic variable matching is case-sensitive**, whereas register-map
   checks are case-insensitive.
+- **Integer semantics are modelled at the store, not per operation.**
+  Declared `SINT`…`LINT`, `USINT`…`ULINT` and `BYTE`…`LWORD` variables wrap
+  when assigned; intermediate results are exact integers, so an intermediate
+  overflow that is later divided or compared is not modelled. Function-block
+  accumulators (`TON`/`CTU` `ACC`, `CV`) and types without a fixed width
+  (for example `TIME`) stay unbounded, and REAL-to-integer conversion does
+  not model vendor rounding. A reachable division or `MOD` by zero is reported
+  as a violation of every invariant, whatever the vendor's fault handling.
 - **The 60-case Z3 suite is self-authored and synthetic.** Each case supplies
   its own safety invariant, and "safe" means no violation within 8 scan
   cycles. No model is involved in the Z3 row.
@@ -419,11 +427,33 @@ Cardinal-Bench cases.
 
 | Module | What it does |
 |---|---|
-| `bmc/st_parser.py` & `bmc/ir.py` | Compiles Rockwell L5X (IEC 61131-3 Structured Text & ladder with `CASE`, `ABS`/`MIN`/`MAX`/`LIMIT`/`SEL`/`PREV`, standard function blocks `SR`/`RS`/`TON`/`TOF`/`TP`/`R_TRIG`/`F_TRIG`/`CTU`/`CTD`/`CTUD`, multi-routine `JSR` call-graph inlining, UDT dotted member paths & `<AddOnInstructionDefinition>` AOI expansion with cycle checks, transitive `AliasFor` chains including chained whole-structure and nested UDT aliases, controller/program `<Tags>`) and PLCopen XML (Structured Text, nested `<xhtml>`, POU-local vars) into a scan-cycle IR using the XXE-safe XML parser |
+| `bmc/st_parser.py` & `bmc/ir.py` | Compiles Rockwell L5X (IEC 61131-3 Structured Text & ladder with `CASE`, `ABS`/`MIN`/`MAX`/`LIMIT`/`SEL`/`PREV`, standard function blocks `SR`/`RS`/`TON`/`TOF`/`TP`/`R_TRIG`/`F_TRIG`/`CTU`/`CTD`/`CTUD`, ladder `ADD`/`SUB`/`MUL`/`DIV`/`MOD`/`CPT`, compares and `LIM`, multi-routine `JSR` call-graph inlining, UDT dotted member paths & `<AddOnInstructionDefinition>` AOI expansion with cycle checks, transitive `AliasFor` chains including chained whole-structure and nested UDT aliases, controller/program `<Tags>`) and PLCopen XML (Structured Text, nested `<xhtml>`, POU-local vars) into a scan-cycle IR using the XXE-safe XML parser |
 | `bmc/invariants.py` | Defines a supplied `SafetyInvariant` and five fault classes |
 | `bmc/solver.py` | Incremental single-context Z3 BMC with sound k-induction (`SAFE_INDUCTIVE`), adaptive bound deepening (`k` up to 24), `PREV(var)` multi-scan rate-of-change invariants, and solver-independent concrete Python witness replay (`replay_trace`) |
 | `parsers/register_map.py` | Read-only Modbus/DNP3 register-map verifier (C6) detecting overlapping register ranges, writable safety-interlock points, cross-artifact PLC `[SAFETY]` tag writable exposure, out-of-bounds scaling, and invalid configs/address/access modes |
 | `bmc/attest.py` | Seals BMC results, with SHA-256 digests of the program and SMT-LIB2 query, in the hybrid Ed25519 + ML-DSA-65 attestation |
+
+**New on `main` (Cycle 5, unreleased): IEC 61131-3 / Logix integer semantics.**
+
+- **Fixed-width types:** `SINT`/`INT`/`DINT`/`LINT`, `USINT`/`UINT`/`UDINT`/`ULINT`
+  and `BYTE`/`WORD`/`DWORD`/`LWORD` carry their width and signedness from
+  L5X tags, UDT members, AOI parameters and local tags, and PLCopen variables.
+  Stores wrap (two's complement or unsigned), inputs and k-induction
+  pre-states are limited to the type's range, and initial values are wrapped.
+- **Division:** integer `/` truncates toward zero and `MOD` takes the sign of
+  the dividend, in both the Z3 encoding and the concrete replay.
+- **Division by zero:** an executed integer or REAL division or `MOD` by zero
+  sets a per-scan runtime-fault flag (`ScanStep.runtime_fault`) under its exact
+  path condition, so divisions guarded by `IF`/`ELSIF` or a rung condition are
+  not flagged. A fault counts as a violation and is replayed concretely.
+- **Ladder:** `DIV`, `MOD`, `CPT` (nested parentheses) and `LIM` (including
+  the inverted band), with operand-count checks.
+- **Witness checks:** `replay_trace` and `verify_candidate_trace` reject inputs
+  outside the declared type.
+- **k-induction:** range lemmas (`x >= k`, `x <= k`) for fixed-width state
+  variables are inferred Houdini-style (hold initially, jointly preserved by
+  one scan) and assumed on induction states. This keeps proofs that wraparound
+  would otherwise block, such as a counter clamped at 25.
 
 **Introduced in `v0.10.0-defense` (Cycle 3).**
 
@@ -466,7 +496,14 @@ cases plus 8 JSR cycle/target and Modbus/DNP3 register-map stress checks.
 `benchmark/cycle3_gen.py` adds 24 IEC 61131-3 function-block (`SR`/`RS`/`TOF`/`TP`/
 `R_TRIG`/`F_TRIG`/`CTD`/`CTUD`), L5X UDT dotted-tag, and nested AOI cases plus 8
 cross-artifact PLC-to-register-map, recursive AOI, and register-map validation
-stress checks (run all suites together with `.v/bin/python benchmark/rsi_eval.py`).
+stress checks. `benchmark/cycle5_gen.py` adds 24 integer-semantics cases (10
+wraparound, 6 truncating division and `MOD` sign, 8 division by zero including
+guarded divisions; 16 faulty, 8 safe) plus 8 semantic stress checks. Measured
+on the commit before Cycle 5: recall 0/16, 2/8 false positives, 5 compile
+errors, 11 faulty cases wrongly proved `SAFE_INDUCTIVE`, 2/3 witnesses replayed,
+0/8 stress checks. After: 16/16 recall, 0/8 false positives, 16/16 witnesses
+replayed, 8/8 stress checks (run all suites together with
+`.v/bin/python benchmark/rsi_eval.py`).
 
 **Z3 reward and self-play harness.** `rlvr/self_play.py` generates synthetic
 PLC episodes in three difficulty tiers and labels each with Z3.

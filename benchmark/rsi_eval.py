@@ -1,6 +1,6 @@
 """Closed-Loop Adversarial Evaluation Runner (Baseline vs. Upgraded Verifier).
 
-Evaluates all four suites side-by-side:
+Evaluates all suites side-by-side:
   1. Murder Board (60 cases) — classic OT/ICS multi-scan attacks & safe controls.
   2. Cycle-1 Hard Adversarial (24 BMC + 8 Parser Stress) — deep-cycle > k=8,
      transitive L5X AliasFor chains, program-scoped tags, PLCopen/CSV stress.
@@ -16,6 +16,9 @@ Evaluates all four suites side-by-side:
      metric) — Check C4 algorithm normalization and advisory migration tiers,
      strict boolean parsing, signing-metadata provenance, parser defaults, and
      hybrid Ed25519 + ML-DSA-65 attestation adversarial verification.
+  6. Cycle-5 IEC 61131-3 / Logix integer semantics (24 BMC + 8 stress) —
+     fixed-width wraparound, truncating division, MOD sign, division-by-zero
+     runtime faults with path-guarded divisions, and RLL DIV/MOD/CPT/LIM.
 
 100% local, deterministic, $0 cost, zero fabricated metrics.
 """
@@ -37,6 +40,7 @@ from benchmark.adversarial_gen import build_hard_adversarial_suite, build_parser
 from benchmark.cycle2_gen import build_cycle2_bmc_suite, build_cycle2_stress_suite
 from benchmark.cycle3_gen import build_cycle3_bmc_suite, build_cycle3_stress_suite
 from benchmark.cycle4_gen import evaluate_cycle4
+from benchmark.cycle5_gen import evaluate_cycle5_bmc, evaluate_cycle5_stress
 from bmc import check_invariant, compile_plc, replay_trace
 from parsers.common import ParseError
 from parsers.l5x import parse_l5x_state
@@ -310,6 +314,10 @@ def run_rsi_eval() -> dict[str, Any]:
     cycle3_stress = _eval_cycle3_stress()
     cycle4 = evaluate_cycle4()
     cycle4.pop("rows", None)
+    cycle5 = evaluate_cycle5_bmc(max_scans=8, adaptive=True, max_adaptive_scans=24, k_induction=True)
+    cycle5.pop("rows", None)
+    cycle5_stress = evaluate_cycle5_stress()
+    cycle5_stress.pop("rows", None)
 
     return {
         "murder_board_60": murder_board_upgraded,
@@ -322,6 +330,8 @@ def run_rsi_eval() -> dict[str, Any]:
         "cycle3_stress_cross_artifact_aoi": cycle3_stress,
         # Separate from BMC metrics: advisory crypto-readiness + attestation.
         "cycle4_crypto_readiness": cycle4,
+        "cycle5_integer_semantics_upgraded": cycle5,
+        "cycle5_stress_integer_semantics": cycle5_stress,
     }
 
 
@@ -345,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     c3s = report["cycle3_stress_cross_artifact_aoi"]
 
     print("=" * 114)
-    print("CARDINAL LABS — CLOSED-LOOP ADVERSARIAL EVALUATION (MURDER BOARD + CYCLE 1 + CYCLE 2 + CYCLE 3 + CYCLE 4)")
+    print("CARDINAL LABS — CLOSED-LOOP ADVERSARIAL EVALUATION (MURDER BOARD + CYCLES 1-5)")
     print("=" * 114)
     print(f"{'Suite / Configuration':<44} {'Prec':>7} {'Rec':>7} {'DeepRec':>8} {'FPR':>7} {'k-Ind':>7} {'Witness':>9} {'Time ms':>9}")
     print("-" * 114)
@@ -379,6 +389,13 @@ def main(argv: list[str] | None = None) -> int:
         f"{c3['inductive_proofs']:>3}/{c3['safe_controls']:<3} "
         f"{c3['witness_verified']:>4}/{c3['witness_total']:<4} {c3['elapsed_ms']:>9.1f}"
     )
+    c5 = report["cycle5_integer_semantics_upgraded"]
+    print(
+        f"{'Cycle-5 Integer Width/Div/MOD (24, Upgraded)':<44} "
+        f"{c5['precision']:>6.1f}% {c5['recall']:>6.1f}% {'n/a':>8} {c5['fpr']:>6.1f}% "
+        f"{c5['inductive_proofs']:>3}/{c5['safe_controls']:<3} "
+        f"{c5['witness_verified']:>4}/{c5['witness_total']:<4} {c5['elapsed_ms']:>9.1f}"
+    )
     print("-" * 114)
     print(
         f"Cycle-1 Parser & Integrity Stress:           {ps['passed']}/{ps['total']} passed ({ps['elapsed_ms']:.1f} ms) "
@@ -399,6 +416,12 @@ def main(argv: list[str] | None = None) -> int:
         f"| false warnings {c4['false_warnings']}/{c4['pq_safe_cases']} "
         f"| unknown handled {c4['unknown_handled']}/{c4['unknown_cases']} "
         f"| Failures: {c4['failures'] or 'none'}"
+    )
+    c5s = report["cycle5_stress_integer_semantics"]
+    print(
+        f"Cycle-5 Integer Semantics Stress:            {c5s['passed']}/{c5s['total']} passed ({c5s['elapsed_ms']:.1f} ms) "
+        f"| errors {c5['errors']} | false inductive proofs {c5['false_inductive_proofs']} "
+        f"| Failures: {c5s['failures'] or 'none'}"
     )
     return 0
 

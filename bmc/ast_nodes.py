@@ -6,6 +6,36 @@ from typing import Literal
 
 VarType = Literal["BOOL", "INT", "REAL"]
 
+# IEC 61131-3 / Logix fixed-width integer types: (bit width, signed).
+INT_TYPE_WIDTHS: dict[str, tuple[int, bool]] = {
+    "SINT": (8, True),
+    "INT": (16, True),
+    "DINT": (32, True),
+    "LINT": (64, True),
+    "USINT": (8, False),
+    "UINT": (16, False),
+    "UDINT": (32, False),
+    "ULINT": (64, False),
+    "BYTE": (8, False),
+    "WORD": (16, False),
+    "DWORD": (32, False),
+    "LWORD": (64, False),
+}
+
+
+def integer_range(bits: int, signed: bool) -> tuple[int, int]:
+    """Inclusive value range of a two's-complement (signed) or unsigned integer."""
+    if signed:
+        return -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+    return 0, (1 << bits) - 1
+
+
+def wrap_integer(value: int, bits: int, signed: bool) -> int:
+    """Truncate an integer to bits and reinterpret it (two's-complement wraparound)."""
+    lo, hi = integer_range(bits, signed)
+    span = hi - lo + 1
+    return ((int(value) - lo) % span) + lo
+
 
 @dataclass(frozen=True)
 class VarDecl:
@@ -16,6 +46,14 @@ class VarDecl:
     is_safety: bool = False
     min_val: int | float | None = None
     max_val: int | float | None = None
+    # Declared fixed-width integer type (None = unbounded mathematical integer).
+    int_bits: int | None = None
+    int_signed: bool = True
+
+    def int_range(self) -> tuple[int, int] | None:
+        if self.var_type != "INT" or self.int_bits is None:
+            return None
+        return integer_range(self.int_bits, self.int_signed)
 
 
 @dataclass(frozen=True)
