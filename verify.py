@@ -467,7 +467,7 @@ def run_checks(
             )
         )
     if register_map is not None:
-        findings.append(check_register_map(register_map))
+        findings.append(check_register_map(register_map, plc_program=bmc_program))
     return findings
 
 def check_bmc_formal_safety(
@@ -601,11 +601,18 @@ def check_bmc_formal_safety(
 
 def check_register_map(
     register_map_source: "Path | dict | str | bytes",
+    *,
+    plc_program: "Path | str | bytes | Any | None" = None,
+    plc_safety_tags: "list[str] | tuple[str, ...] | set[str] | None" = None,
 ) -> dict:
-    """C6 — Modbus / DNP3 register-map integrity & safety-point access check (read-only)."""
+    """C6 — Modbus / DNP3 register-map integrity & cross-artifact PLC safety-point check (read-only)."""
     from parsers.register_map import verify_register_map
 
-    rep = verify_register_map(register_map_source)
+    rep = verify_register_map(
+        register_map_source,
+        plc_program=plc_program,
+        plc_safety_tags=plc_safety_tags,
+    )
     issues = rep["issues"]
     evidence = [
         f"controller={rep['controller_id']} protocol={rep['protocol']} "
