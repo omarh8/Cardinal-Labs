@@ -121,6 +121,12 @@ def _extract_plc_safety_tags(
             s = str(t).strip()
             if s:
                 tags[s.lower()] = s
+    if plc_safety_tags:
+        for t in list(tags.values()):
+            parts = t.split(".")
+            for i in range(1, len(parts)):
+                parent = ".".join(parts[:i])
+                tags.setdefault(parent.lower(), parent)
     if plc_program is not None:
         prog = plc_program
         if isinstance(prog, (Path, str, bytes)):
@@ -131,9 +137,53 @@ def _extract_plc_safety_tags(
             if getattr(decl, "is_safety", False):
                 tags[vname.lower()] = vname
                 safety_targets.add(vname)
-        for alias_name, target_name in getattr(prog, "aliases", {}).items():
-            if target_name in safety_targets:
-                tags[alias_name.lower()] = f"{alias_name} -> {target_name}"
+        # A writable mapping of an enclosing structure also exposes its safety members.
+        parents: dict[str, str] = {}
+        for vname in sorted(safety_targets):
+            parts = vname.split(".")
+            for i in range(1, len(parts)):
+                parent = ".".join(parts[:i])
+                parents.setdefault(parent.lower(), parent)
+
+        aliases = getattr(prog, "aliases", {})
+
+        def canonical(name: str) -> str:
+            cur = name
+            seen: set[str] = set()
+            while cur not in seen:
+                seen.add(cur)
+                if cur in aliases:
+                    cur = aliases[cur]
+                    continue
+                parts = cur.split(".")
+                for i in range(len(parts) - 1, 0, -1):
+                    prefix = ".".join(parts[:i])
+                    if prefix in aliases:
+                        cur = aliases[prefix] + cur[len(prefix):]
+                        break
+                else:
+                    break
+            return cur
+
+        for parent_lower, parent in parents.items():
+            tags.setdefault(parent_lower, parent)
+
+        for alias_name in aliases:
+            target = canonical(alias_name)
+            if target in safety_targets:
+                tags[alias_name.lower()] = f"{alias_name} -> {target}"
+            elif target.lower() in parents:
+                tags.setdefault(alias_name.lower(), f"{alias_name} -> {target}")
+            for vname in sorted(safety_targets):
+                if vname.startswith(target + "."):
+                    parts = vname[len(target) + 1:].split(".")
+                    for i in range(1, len(parts) + 1):
+                        suffix = ".".join(parts[:i])
+                        member_alias = f"{alias_name}.{suffix}"
+                        tags.setdefault(
+                            member_alias.lower(),
+                            f"{member_alias} -> {target}.{suffix}",
+                        )
     return tags
 
 
@@ -244,9 +294,16 @@ def verify_register_map(
             ]
             matched_tag: str | None = None
             for cand in candidates:
-                if isinstance(cand, str) and cand.strip().lower() in safety_lookup:
-                    matched_tag = safety_lookup[cand.strip().lower()]
-                    break
+                if isinstance(cand, str):
+                    key = cand.strip().lower()
+                    if key in safety_lookup:
+                        matched_tag = safety_lookup[key]
+                        break
+                    # A writable numeric bit selector also exposes its parent tag.
+                    parent, dot, bit = key.rpartition(".")
+                    if dot and bit.isascii() and bit.isdigit() and parent in safety_lookup:
+                        matched_tag = f"{safety_lookup[parent]} (bit {bit})"
+                        break
             if matched_tag is not None and access not in _READ_ONLY_ACCESS:
                 issues.append(RegisterIssue(
                     code="CROSS_ARTIFACT_SAFETY_WRITE",

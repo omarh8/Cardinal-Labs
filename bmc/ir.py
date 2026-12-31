@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -533,20 +533,53 @@ def _raw_bytes(source: str | bytes | Path) -> bytes:
     return source.encode("utf-8")
 
 
+def _match_alias(name: str, aliases: dict[str, str]) -> str | None:
+    """Return the exact alias or the longest aliased prefix of a member path."""
+    if name in aliases:
+        return name
+    end = name.rfind(".")
+    while end > 0:
+        prefix = name[:end]
+        if prefix in aliases:
+            return prefix
+        end = name.rfind(".", 0, end)
+    return None
+
+
 def _resolve_aliases(raw_aliases: dict[str, str]) -> dict[str, str]:
     """Transitively resolve L5X AliasFor chains, rejecting cycles with ParseError."""
     resolved: dict[str, str] = {}
     for alias in raw_aliases:
         seen: list[str] = [alias]
         cur = raw_aliases[alias]
-        while cur in raw_aliases:
-            if cur in seen:
-                chain = " -> ".join(seen + [cur])
+        while (matched := _match_alias(cur, raw_aliases)) is not None:
+            if matched in seen:
+                chain = " -> ".join(seen + [matched])
                 raise ParseError(f"circular L5X AliasFor chain detected: {chain}")
-            seen.append(cur)
-            cur = raw_aliases[cur]
+            seen.append(matched)
+            cur = raw_aliases[matched] + cur[len(matched):]
         resolved[alias] = cur
     return resolved
+
+
+class _StructuredAliasMap(dict[str, str]):
+    """Rewrite alias members without enumerating every structure member."""
+
+    def __init__(self, aliases: dict[str, str], local: dict[str, str] | None = None,
+                 shadowed: set[str] | None = None):
+        super().__init__(aliases)
+        self.local = local or {}
+        self.shadowed = shadowed or set()
+
+    def get(self, name: str, default: Any = None) -> Any:
+        if name in self.local:
+            return self.local[name]
+        if name.split(".", 1)[0] in self.shadowed:
+            return default
+        matched = _match_alias(name, self)
+        if matched is not None:
+            return self[matched] + name[len(matched):]
+        return default
 
 
 def _rewrite_expr_aliases(e: Expr, aliases: dict[str, str]) -> Expr:
@@ -957,6 +990,7 @@ def _inline_aoi_stmts(
     variables: dict[str, VarDecl],
     call_stack: list[str],
     instance_prefix: str = "",
+    global_aliases: dict[str, str] | None = None,
 ) -> list[Stmt]:
     """Deterministically inline L5X AOI invocations with instance scoping & cycle detection."""
     out: list[Stmt] = []
@@ -1028,14 +1062,22 @@ def _inline_aoi_stmts(
                 if p.usage in ("input", "inout") and p.name in bound_args:
                     expanded.append(AssignStmt(target=rename_map[p.name], expr=bound_args[p.name]))
 
-            # Rewrite body references and recursively inline nested AOIs
-            rewritten_body = [_rewrite_stmt_aliases(st, rename_map) for st in aoi.statements]
+            # Rewrite body references and recursively inline nested AOIs.
+            # AOI parameters, locals, and function blocks shadow global aliases.
+            body_map = rename_map
+            if global_aliases:
+                shadowed = {p.name for p in aoi.params}
+                shadowed.update(lt[0] for lt in aoi.local_tags)
+                shadowed.update(fb_names)
+                body_map = _StructuredAliasMap(global_aliases, local=rename_map, shadowed=shadowed)
+            rewritten_body = [_rewrite_stmt_aliases(st, body_map) for st in aoi.statements]
             inlined_body = _inline_aoi_stmts(
                 rewritten_body,
                 aoi_defs,
                 variables,
                 call_stack + [aoi.name],
                 instance_prefix=f"{inst_scope}.",
+                global_aliases=global_aliases,
             )
             expanded.extend(inlined_body)
 
@@ -1055,10 +1097,10 @@ def _inline_aoi_stmts(
                 out.append(IfStmt(branches=((s.cond, tuple(expanded)),)))
         elif isinstance(s, IfStmt):
             new_branches = tuple(
-                (cond, tuple(_inline_aoi_stmts(body, aoi_defs, variables, call_stack, instance_prefix)))
+                (cond, tuple(_inline_aoi_stmts(body, aoi_defs, variables, call_stack, instance_prefix, global_aliases)))
                 for cond, body in s.branches
             )
-            new_else = tuple(_inline_aoi_stmts(s.else_body, aoi_defs, variables, call_stack, instance_prefix))
+            new_else = tuple(_inline_aoi_stmts(s.else_body, aoi_defs, variables, call_stack, instance_prefix, global_aliases))
             out.append(IfStmt(branches=new_branches, else_body=new_else))
         else:
             out.append(s)
@@ -1222,10 +1264,13 @@ def compile_l5x(
     resolved_aliases: dict[str, str] = {}
     if resolve_aliases and raw_aliases:
         resolved_aliases = _resolve_aliases(raw_aliases)
-        statements = [_rewrite_stmt_aliases(st, resolved_aliases) for st in statements]
+        rewrite_aliases = _StructuredAliasMap(resolved_aliases)
+        statements = [_rewrite_stmt_aliases(st, rewrite_aliases) for st in statements]
 
     if _stmts_contain_aoi(statements):
-        statements = _inline_aoi_stmts(statements, aoi_defs, variables, [])
+        statements = _inline_aoi_stmts(
+            statements, aoi_defs, variables, [], global_aliases=resolved_aliases
+        )
 
     written, read, inferred = _collect_written_and_read(statements)
     for name in sorted(written | read):
@@ -1237,6 +1282,51 @@ def compile_l5x(
                 initial=_default_for_type(vt),
                 is_input=(name not in written),
             )
+
+    # Propagate safety markings only after AOI and inferred variables exist.
+    if resolved_aliases:
+        safety_alias_targets: set[str] = set()
+        containers = []
+        for child in ctrl:
+            if local_name(child.tag) == "Tags":
+                containers.append(child)
+            elif local_name(child.tag) == "Programs" and include_program_tags:
+                for prog in child:
+                    if local_name(prog.tag) == "Program":
+                        containers.extend(sub for sub in prog if local_name(sub.tag) == "Tags")
+        for container in containers:
+            for tag_el in container:
+                if local_name(tag_el.tag) != "Tag":
+                    continue
+                alias = tag_el.attrib.get("Name")
+                if not tag_el.attrib.get("AliasFor") or alias not in resolved_aliases:
+                    continue
+                marked = tag_el.attrib.get("Safety", "").lower() == "true"
+                for sub_el in tag_el:
+                    if local_name(sub_el.tag) == "Description" and sub_el.text:
+                        marked = marked or "[SAFETY]" in sub_el.text.upper()
+                if marked:
+                    safety_alias_targets.add(resolved_aliases[alias])
+        if safety_alias_targets:
+            represented: set[str] = set()
+            for vname in variables:
+                parts = vname.split(".")
+                represented.update(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+            for target in sorted(safety_alias_targets - represented):
+                # Retain protection even when no routine references this target.
+                variables[target] = VarDecl(
+                    name=target, var_type="BOOL", initial=False,
+                    is_input=False, is_safety=True,
+                )
+            for vname, decl in list(variables.items()):
+                if decl.is_safety:
+                    continue
+                parts = vname.split(".")
+                if any(
+                    ".".join(parts[:i]) in safety_alias_targets
+                    for i in range(1, len(parts) + 1)
+                ):
+                    variables[vname] = replace(decl, is_safety=True)
 
     return PLCProgram(
         controller_id=controller_id,
