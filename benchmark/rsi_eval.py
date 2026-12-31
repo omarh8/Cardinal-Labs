@@ -12,6 +12,10 @@ Evaluates all four suites side-by-side:
      8 Cross-Artifact & AOI Stress) — SR vs. RS latch dominance, TOF/TP/R_TRIG/
      F_TRIG/CTD/CTUD blocks, L5X UDT dotted member paths & nested AOIs, and
      cross-artifact PLC [SAFETY] <-> Modbus/DNP3 register-map verification.
+  5. Cycle-4 Cryptographic Migration Readiness (separate section, not a BMC
+     metric) — Check C4 algorithm normalization and advisory migration tiers,
+     strict boolean parsing, signing-metadata provenance, parser defaults, and
+     hybrid Ed25519 + ML-DSA-65 attestation adversarial verification.
 
 100% local, deterministic, $0 cost, zero fabricated metrics.
 """
@@ -32,6 +36,7 @@ from benchmark.adversarial_bmc_suite import build_adversarial_bmc_suite
 from benchmark.adversarial_gen import build_hard_adversarial_suite, build_parser_stress_suite
 from benchmark.cycle2_gen import build_cycle2_bmc_suite, build_cycle2_stress_suite
 from benchmark.cycle3_gen import build_cycle3_bmc_suite, build_cycle3_stress_suite
+from benchmark.cycle4_gen import evaluate_cycle4
 from bmc import check_invariant, compile_plc, replay_trace
 from parsers.common import ParseError
 from parsers.l5x import parse_l5x_state
@@ -303,6 +308,8 @@ def run_rsi_eval() -> dict[str, Any]:
     parser_stress = _eval_parser_stress()
     cycle2_stress = _eval_cycle2_stress()
     cycle3_stress = _eval_cycle3_stress()
+    cycle4 = evaluate_cycle4()
+    cycle4.pop("rows", None)
 
     return {
         "murder_board_60": murder_board_upgraded,
@@ -313,6 +320,8 @@ def run_rsi_eval() -> dict[str, Any]:
         "parser_stress": parser_stress,
         "cycle2_stress_and_register_map": cycle2_stress,
         "cycle3_stress_cross_artifact_aoi": cycle3_stress,
+        # Separate from BMC metrics: advisory crypto-readiness + attestation.
+        "cycle4_crypto_readiness": cycle4,
     }
 
 
@@ -336,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     c3s = report["cycle3_stress_cross_artifact_aoi"]
 
     print("=" * 114)
-    print("CARDINAL LABS — CLOSED-LOOP ADVERSARIAL EVALUATION (MURDER BOARD + CYCLE 1 + CYCLE 2 + CYCLE 3)")
+    print("CARDINAL LABS — CLOSED-LOOP ADVERSARIAL EVALUATION (MURDER BOARD + CYCLE 1 + CYCLE 2 + CYCLE 3 + CYCLE 4)")
     print("=" * 114)
     print(f"{'Suite / Configuration':<44} {'Prec':>7} {'Rec':>7} {'DeepRec':>8} {'FPR':>7} {'k-Ind':>7} {'Witness':>9} {'Time ms':>9}")
     print("-" * 114)
@@ -382,6 +391,14 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"Cycle-3 Cross-Artifact & AOI Stress:         {c3s['passed']}/{c3s['total']} passed ({c3s['elapsed_ms']:.1f} ms) "
         f"| Failures: {c3s['failures'] or 'none'}"
+    )
+    c4 = report["cycle4_crypto_readiness"]
+    print(
+        f"Cycle-4 Crypto Readiness & Hybrid Attestation: {c4['passed']}/{c4['total']} passed "
+        f"(accuracy {c4['accuracy']:.1f}%) | missed risks {c4['missed_risks']}/{c4['risk_cases']} "
+        f"| false warnings {c4['false_warnings']}/{c4['pq_safe_cases']} "
+        f"| unknown handled {c4['unknown_handled']}/{c4['unknown_cases']} "
+        f"| Failures: {c4['failures'] or 'none'}"
     )
     return 0
 

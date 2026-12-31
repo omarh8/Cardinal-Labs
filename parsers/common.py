@@ -10,8 +10,31 @@ import hashlib
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
+
+from crypto_policy import DEFAULT_PQC_TARGET_SCHEMES
 
 MAX_XML_BYTES = 20 * 1024 * 1024  # 20 MiB safety cap
+
+# Signing metadata is not present in L5X, PLCopen XML or SCADA CSV exports.
+# Imports therefore record the scheme as unknown with explicit provenance
+# instead of fabricating an observed classical algorithm.
+UNKNOWN_FW_SIGNING = "unknown"
+PROV_OBSERVED = "observed"
+PROV_DEFAULT_UNKNOWN = "default_unknown"
+_UNSET: Any = object()
+
+
+def _signing_defaults(fw_signing: Any, provenance: str | None) -> tuple[Any, str]:
+    if fw_signing is _UNSET or fw_signing is None or (
+        isinstance(fw_signing, str) and fw_signing.strip().lower() in ("", "unknown")
+    ):
+        return UNKNOWN_FW_SIGNING, PROV_DEFAULT_UNKNOWN
+    if provenance in (PROV_OBSERVED, PROV_DEFAULT_UNKNOWN):
+        return fw_signing, provenance
+    return fw_signing, PROV_OBSERVED
+
+
 _FORBIDDEN_XML = re.compile(rb"<!\s*(DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
@@ -86,11 +109,13 @@ def build_canonical_baseline(
     tags: dict,
     safety_relevant_tags: list[str] | None = None,
     baseline_id: str = "BASELINE-EXPORT",
-    fw_signing: str = "ECDSA-P256",
+    fw_signing: Any = _UNSET,
     update_path_accepts_pqc: bool = False,
+    fw_signing_provenance: str | None = None,
 ) -> dict:
     """Build a Cardinal Verifier golden baseline dict from parsed export fields."""
     safety = list(safety_relevant_tags) if safety_relevant_tags is not None else sorted(tags)
+    fw_signing, signing_prov = _signing_defaults(fw_signing, fw_signing_provenance)
     return {
         "plant": plant,
         "site_id": site_id,
@@ -100,8 +125,10 @@ def build_canonical_baseline(
         "logic_fingerprint": logic_fingerprint,
         "firmware": firmware,
         "fw_signing": fw_signing,
+        "fw_signing_provenance": signing_prov,
         "update_path_accepts_pqc": update_path_accepts_pqc,
-        "pqc_target_schemes": ["LMS-SHA256/192", "ML-DSA-65"],
+        "update_path_provenance": PROV_DEFAULT_UNKNOWN,
+        "pqc_target_schemes": list(DEFAULT_PQC_TARGET_SCHEMES),
         "safety_relevant_tags": safety,
         "tags": dict(tags),
     }
@@ -121,12 +148,13 @@ def build_canonical_state(
     hmi_ip: str = "10.10.20.5",
     plc_ip: str = "10.10.30.10",
     modbus_write_allow: list[str] | None = None,
-    fw_signing: str = "ECDSA-P256",
+    fw_signing: Any = _UNSET,
     update_path_accepts_pqc: bool = False,
     change_log: list[dict] | None = None,
 ) -> dict:
     """Build a Cardinal Verifier controller state export dict from parsed fields."""
     safety = list(safety_relevant_tags) if safety_relevant_tags is not None else sorted(tags)
+    fw_signing, signing_prov = _signing_defaults(fw_signing, None)
     state = {
         "label": label,
         "simulated": True,
@@ -154,7 +182,9 @@ def build_canonical_state(
             "logic_crc": logic_fingerprint,
             "firmware": firmware,
             "fw_signing": fw_signing,
+            "fw_signing_provenance": signing_prov,
             "update_path_accepts_pqc": update_path_accepts_pqc,
+            "update_path_provenance": PROV_DEFAULT_UNKNOWN,
             "tags": dict(tags),
         },
         "change_log": list(change_log) if change_log is not None else [],

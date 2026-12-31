@@ -21,6 +21,20 @@ from __future__ import annotations
 import argparse, html, ipaddress, json, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
+from crypto_policy import (
+    DEFAULT_PQC_TARGET_SCHEMES,
+    PROV_BASELINE_FALLBACK,
+    PROV_DEFAULT_UNKNOWN,
+    PROV_OBSERVED,
+    TIERS,
+    TIER_ACCELERATED,
+    TIER_LONG_TERM,
+    TIER_UNKNOWN,
+    TIER_URGENT,
+    classify_algorithm,
+    parse_strict_bool,
+)
+
 
 import moc
 from attestation import (
@@ -34,6 +48,10 @@ REPORTS = ROOT / "reports"
 ATTEST = REPORTS / "attestations"
 FLEET_DIR = CONFIGS / "fleet"
 POLL_BOUND_SECONDS = 60
+PROVENANCE_VALUES = (PROV_OBSERVED, PROV_BASELINE_FALLBACK, PROV_DEFAULT_UNKNOWN)
+
+# Legacy exact-match set retained for backward compatibility (superseded by
+# crypto_policy.classify_algorithm, which normalizes case/whitespace/punctuation).
 QUANTUM_VULNERABLE = {
     "RSA-2048", "RSA-3072", "RSA-4096",
     "ECDSA-P256", "ECDSA-P384", "ECDSA-P521",
@@ -370,46 +388,208 @@ def check_logic_and_setpoint_integrity_v070(state: dict, baseline: dict) -> dict
     }
 
 
+def _scheme_present(value: Any) -> bool:
+    """True when a signing-scheme metadata value is actually recorded."""
+    if value is None:
+        return False
+    if isinstance(value, str) and not value.strip():
+        return False
+    return True
+
+
+def _resolve_signing_scheme(live: dict, baseline: dict) -> tuple[Any, str]:
+    """Resolve the firmware signing scheme and its provenance.
+
+    Provenance is one of ``observed`` (live export records it),
+    ``baseline_fallback`` (live export lacks it; approved baseline reused) or
+    ``default_unknown`` (no source records it, or the source is a parser
+    default that never observed signing metadata).
+    """
+    if _scheme_present(live.get("fw_signing")):
+        declared = live.get("fw_signing_provenance")
+        prov = declared if declared in PROVENANCE_VALUES else PROV_OBSERVED
+        return live.get("fw_signing"), prov
+    if _scheme_present(baseline.get("fw_signing")):
+        if baseline.get("fw_signing_provenance") == PROV_DEFAULT_UNKNOWN:
+            return baseline.get("fw_signing"), PROV_DEFAULT_UNKNOWN
+        return baseline.get("fw_signing"), PROV_BASELINE_FALLBACK
+    return "unknown", PROV_DEFAULT_UNKNOWN
+
+
+def _resolve_update_path(live: dict, baseline: dict) -> tuple[bool | None, str, bool]:
+    """Resolve update_path_accepts_pqc strictly.
+
+    Returns ``(value, provenance, well_formed)``. A missing live key falls back
+    to the baseline (recorded as ``baseline_fallback``); malformed values yield
+    ``None`` and ``well_formed=False`` instead of Python truthiness.
+    """
+    if "update_path_accepts_pqc" in live:
+        raw, prov = live.get("update_path_accepts_pqc"), PROV_OBSERVED
+    elif "update_path_accepts_pqc" in baseline:
+        raw = baseline.get("update_path_accepts_pqc")
+        prov = (PROV_DEFAULT_UNKNOWN
+                if baseline.get("update_path_provenance") == PROV_DEFAULT_UNKNOWN
+                else PROV_BASELINE_FALLBACK)
+    else:
+        return None, PROV_DEFAULT_UNKNOWN, False
+    parsed, ok = parse_strict_bool(raw)
+    return parsed, prov, ok
+
+
+def _hybrid_policy(live: dict, baseline: dict) -> Any:
+    for src in (live, baseline):
+        for key in ("hybrid_policy", "fw_signing_hybrid_policy"):
+            if key in src:
+                return src.get(key)
+    return None
+
+
 def check_firmware_signing_readiness(state: dict, baseline: dict) -> dict:
     """§5.3 Firmware-signing readiness (advisory): record the public-key
     algorithm that signs firmware and flag quantum-vulnerable schemes.
     Also report whether the device's update path is known to accept a
-    post-quantum signature."""
-    live = state.get("plc_live", {})
-    scheme = live.get("fw_signing") or baseline.get("fw_signing") or "unknown"
-    accepts_pqc = bool(live.get("update_path_accepts_pqc",
-                                baseline.get("update_path_accepts_pqc", False)))
-    vulnerable = scheme in QUANTUM_VULNERABLE
-    targets = baseline.get("pqc_target_schemes", ["LMS-SHA256/192", "ML-DSA-87"])
+    post-quantum signature.
+
+    Cycle 4: algorithm names are normalized (case / whitespace / punctuation),
+    classified into advisory migration tiers (URGENT, ACCELERATED, LONG_TERM,
+    POST_QUANTUM, UNKNOWN), booleans are parsed strictly, and the provenance of
+    the signing scheme and update-path flag is recorded. The verdict stays
+    ADVISORY: C4 never produces a PLC safety verdict."""
+    live = state.get("plc_live", {}) if isinstance(state, dict) else {}
+    if not isinstance(live, dict):
+        live = {}
+    if not isinstance(baseline, dict):
+        baseline = {}
+    warnings: list[str] = []
+
+    scheme, signing_provenance = _resolve_signing_scheme(live, baseline)
+    policy = _hybrid_policy(live, baseline)
+    cls = classify_algorithm(scheme, policy)
+    tier = cls["tier"]
+    vulnerable = cls["quantum_vulnerable"]
+
+    accepts_pqc, update_path_provenance, pqc_well_formed = _resolve_update_path(live, baseline)
+
+    if signing_provenance == PROV_BASELINE_FALLBACK:
+        warnings.append(
+            "live export does not record fw_signing; reused approved-baseline value "
+            f"{scheme!r} (provenance: baseline_fallback)"
+        )
+    elif signing_provenance == PROV_DEFAULT_UNKNOWN:
+        warnings.append(
+            "firmware signing algorithm was not observed in the live export or baseline "
+            "(provenance: default_unknown)"
+        )
+    if tier == TIER_UNKNOWN:
+        warnings.append(
+            f"signing scheme {scheme!r} is unknown or unrecognized: not assessed as "
+            "post-quantum safe; confirm the algorithm before migration planning"
+        )
+    if update_path_provenance == PROV_BASELINE_FALLBACK:
+        warnings.append(
+            "live export does not record update_path_accepts_pqc; reused approved-baseline "
+            "value (provenance: baseline_fallback)"
+        )
+    elif update_path_provenance == PROV_DEFAULT_UNKNOWN and "update_path_accepts_pqc" not in baseline:
+        warnings.append("update_path_accepts_pqc not recorded anywhere (provenance: default_unknown)")
+    if not pqc_well_formed and update_path_provenance != PROV_DEFAULT_UNKNOWN:
+        warnings.append(
+            "update_path_accepts_pqc is missing, null or malformed; treated as unknown (not True)"
+        )
+    elif not pqc_well_formed and accepts_pqc is None and update_path_provenance == PROV_DEFAULT_UNKNOWN:
+        if "update_path_accepts_pqc" in live or "update_path_accepts_pqc" in baseline:
+            warnings.append(
+                "update_path_accepts_pqc is missing, null or malformed; treated as unknown (not True)"
+            )
+
+    targets = baseline.get("pqc_target_schemes", list(DEFAULT_PQC_TARGET_SCHEMES))
+    vuln_text = "unknown" if vulnerable is None else str(vulnerable)
+    pqc_text = "unknown" if accepts_pqc is None else str(accepts_pqc)
     evidence = [
         f"firmware {live.get('firmware') or baseline.get('firmware')}",
         f"signing scheme: {scheme}",
-        f"quantum-vulnerable under NIST IR 8547 / CNSA 2.0 planning: {vulnerable}",
-        f"update path known to accept a post-quantum signature: {accepts_pqc}",
+        f"quantum-vulnerable under NIST IR 8547 / CNSA 2.0 planning: {vuln_text}",
+        f"update path known to accept a post-quantum signature: {pqc_text}",
         f"migration targets (advisory): {', '.join(targets)}",
         "CNSA 2.0 selects SP 800-208 stateful hash-based schemes for software/firmware signing; NSA recommends LMS with SHA-256/192; ML-DSA is the general-purpose standardized signature",
+        f"migration tier (advisory): {tier}",
+        f"signing scheme provenance: {signing_provenance}",
+        f"update-path flag provenance: {update_path_provenance}",
     ]
-    if vulnerable and not accepts_pqc:
+    evidence.extend(f"warning: {w}" for w in warnings)
+
+    if tier == TIER_UNKNOWN:
         summary = (
-            f"Firmware signed with {scheme} (quantum-vulnerable); "
-            f"update path not known to accept a post-quantum signature — migration planning required"
+            f"Firmware signing scheme {scheme!r} is unknown or unrecognized; "
+            "quantum-readiness cannot be assessed — confirm the algorithm (advisory)"
         )
-        verdict = "ADVISORY"
+    elif vulnerable and accepts_pqc is not True:
+        pqc_clause = (
+            "update path not known to accept a post-quantum signature"
+            if accepts_pqc is False else
+            "update path post-quantum acceptance unknown"
+        )
+        summary = (
+            f"Firmware signed with {scheme} (quantum-vulnerable, {tier.lower().replace('_', '-')} "
+            f"migration tier); {pqc_clause} — migration planning required"
+        )
     elif vulnerable and accepts_pqc:
         summary = (
             f"Firmware still signed with {scheme}, but update path accepts a post-quantum signature"
         )
-        verdict = "ADVISORY"
     else:
-        summary = f"Firmware signed with {scheme}; update path accepts PQC: {accepts_pqc}"
-        verdict = "ADVISORY"
+        summary = f"Firmware signed with {scheme}; update path accepts PQC: {pqc_text}"
     return {
         "id": "C4",
         "name": "Firmware-signing readiness (annual advisory)",
         "role": "annual-advisory",
-        "verdict": verdict,
+        "verdict": "ADVISORY",
         "summary": summary,
         "evidence": evidence,
+        "migration_tier": tier,
+        "quantum_vulnerable": vulnerable,
+        "algorithm_family": cls["family"],
+        "hybrid_policy": cls["hybrid_policy"],
+        "signing_scheme": scheme,
+        "signing_provenance": signing_provenance,
+        "update_path_accepts_pqc": accepts_pqc,
+        "update_path_provenance": update_path_provenance,
+        "warnings": warnings,
+    }
+
+
+def build_crypto_inventory(assets: list[dict], baseline: dict | None = None) -> dict:
+    """Read-only cryptographic migration inventory (advisory).
+
+    Classifies each asset's recorded signing metadata with the same Check C4
+    policy and groups assets by migration tier. Operates on exported metadata
+    only; performs no network or device access.
+    """
+    rows = []
+    counts = {t: 0 for t in TIERS}
+    for i, asset in enumerate(assets):
+        asset = asset if isinstance(asset, dict) else {}
+        finding = check_firmware_signing_readiness({"plc_live": asset}, baseline or {})
+        tier = finding["migration_tier"]
+        counts[tier] += 1
+        rows.append({
+            "asset_id": asset.get("asset_id", asset.get("controller_id", f"asset-{i + 1}")),
+            "signing_scheme": finding["signing_scheme"],
+            "migration_tier": tier,
+            "quantum_vulnerable": finding["quantum_vulnerable"],
+            "signing_provenance": finding["signing_provenance"],
+            "update_path_accepts_pqc": finding["update_path_accepts_pqc"],
+            "warnings": list(finding["warnings"]),
+        })
+    priority = [r["asset_id"] for t in (TIER_URGENT, TIER_ACCELERATED, TIER_UNKNOWN, TIER_LONG_TERM)
+                for r in rows if r["migration_tier"] == t]
+    return {
+        "advisory": True,
+        "read_only": True,
+        "assets": rows,
+        "tier_counts": counts,
+        "migration_priority": priority,
+        "migration_targets": list((baseline or {}).get("pqc_target_schemes", list(DEFAULT_PQC_TARGET_SCHEMES))),
     }
 
 

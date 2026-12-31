@@ -233,13 +233,13 @@ ML-DSA-65 seed    SHA-256("cardinal-test-vector-ml-dsa-65-v1")
 ML-DSA-65 public  SHA-256 = afd60fcd3f493894b9a6b0a8f3da062ccb43dda64d73fc6a8859d72df82769c9
 Statement (TV-1)  configs/golden_baseline.json + configs/state_after.json,
                   issuedAt 2026-12-10T12:00:00Z, nonce 000102030405060708090a0b0c0d0e0f,
-                  verifier 0.7.1-defense; 3,404 JCS bytes,
-                  SHA-256 d38cb78f443244293fb06ae172475df37e6b7cc0d3e52f94db86ca329b2c1100
-PAE prefix        "DSSEv1 28 application/vnd.in-toto+json 3404 "
-PAE SHA-256       0619cceedec50c354a916351f72ab4da2c1381c3110ce5fec1c2a51b54b05938
-Ed25519 sig       911a84cacd9fe15b81b736a0051aaff6e095d1a8fcbdf4612359ffcc70010e85
-                  997909023d30a9cac82f5d995b98b82b0e1cf63d7989a4cc83453f69bc78fc06
-ML-DSA-65 sig     deterministic; SHA-256 = 0a9afede69d4a0c493471b1a926384090209d59d0e16536e7e2716bfcf992e73
+                  verifier 0.7.1-defense; 3,828 JCS bytes,
+                  SHA-256 75cb8d8b1df52ac8453c9566a8e5f069806ee6219f405786b7b95542827b520f
+PAE prefix        "DSSEv1 28 application/vnd.in-toto+json 3828 "
+PAE SHA-256       a55cda98947ae11e7c67f93c61ad5f915909d66c803c8e0c14e107f5c502b22c
+Ed25519 sig       0efbf3543ecb10b91da2bbcba24e4af15c4bf424d6cbf530575cbf076fbdcc2862
+                  24822c7ce76488f28b432d335bc24298b5e4b5853d5a51df18cebb447dc509
+ML-DSA-65 sig     deterministic; SHA-256 = f3fc8d7dfc4a8d18e42aeffc82a009952a18a380bd50ce950558f4e327fc912f
 ```
 
 | Vector | Modification | Reference verifier |
@@ -260,6 +260,16 @@ ML-DSA-65 sig     deterministic; SHA-256 = 0a9afede69d4a0c493471b1a926384090209d
 
 The test `benchmark/tests/test_benchmark.py::TestVectorTests` regenerates the
 vectors and requires byte-identical output.
+
+Cycle 4 (Check C4 cryptographic migration readiness) added advisory fields to the
+C4 finding sealed in the statement (`migration_tier`, `quantum_vulnerable`,
+`signing_provenance`, `update_path_provenance`, `warnings`, and related
+metadata) plus advisory evidence lines, so the TV-1 statement bytes and
+signatures changed. The vector outcomes are unchanged (TV-1 and TV-1n ACCEPT;
+TV-2 to TV-12 REJECT). Envelopes issued before Cycle 4 still verify: the
+verifier checks the signatures over the envelope's own payload and does not
+recompute findings. Previous TV-1 values: 3,404 JCS bytes, statement SHA-256
+`d38cb78f443244293fb06ae172475df37e6b7cc0d3e52f94db86ca329b2c1100`.
 
 ## 11. References
 
