@@ -25,6 +25,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import rfc8785
 from cryptography.exceptions import InvalidSignature
@@ -284,6 +285,25 @@ def _parse_dt(value: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def _b64_strict(value: Any, what: str) -> bytes:
+    """Decode standard base64, rejecting non-string, non-alphabet and
+    non-canonical encodings (unused trailing bits set, embedded whitespace).
+
+    Canonical encodings keep each signed envelope byte-unique, so a recorded
+    envelope cannot be re-encoded into a different byte string that still
+    verifies.
+    """
+    if not isinstance(value, str):
+        raise AttestationError(f"{what} must be a base64 string")
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except Exception as e:
+        raise AttestationError(f"{what} is not valid base64: {e}") from e
+    if base64.b64encode(raw).decode("ascii") != value:
+        raise AttestationError(f"{what} is not canonical base64")
+    return raw
+
+
 def verify_envelope(
     envelope: dict,
     *,
@@ -298,6 +318,9 @@ def verify_envelope(
     ed25519_public = ed25519_public or load_ed25519_public()
     mldsa_public = mldsa_public or load_mldsa_public()
     now = now or datetime.now(timezone.utc)
+
+    if not isinstance(envelope, dict):
+        raise AttestationError("envelope must be a JSON object")
 
     if "payload" not in envelope or "payloadType" not in envelope:
         raise AttestationError("envelope missing payload or payloadType")
@@ -320,6 +343,9 @@ def verify_envelope(
     if not isinstance(sigs, list):
         raise AttestationError("signatures must be a list")
 
+    for i, s in enumerate(sigs):
+        if not isinstance(s, dict):
+            raise AttestationError(f"signature entry {i} must be an object")
     algs_present = [s.get("alg") for s in sigs]
     if None in algs_present:
         raise AttestationError("signature entry missing alg")
@@ -343,7 +369,7 @@ def verify_envelope(
     ed = by_alg[ALG_ED25519]
     try:
         t0 = time.perf_counter()
-        ed25519_public.verify(base64.b64decode(ed["sig"]), pae)
+        ed25519_public.verify(_b64_strict(ed.get("sig"), "Ed25519 signature"), pae)
         checks[ALG_ED25519] = {
             "ok": True,
             "keyid": ed.get("keyid"),
@@ -357,22 +383,23 @@ def verify_envelope(
     # ML-DSA-65 over PAE
     ml = by_alg[ALG_ML_DSA_65]
     pk = mldsa_public
-    if ml.get("publicKey"):
-        embedded = base64.b64decode(ml["publicKey"])
+    if ml.get("publicKey") is not None:
+        embedded = _b64_strict(ml.get("publicKey"), "embedded ML-DSA-65 public key")
         if embedded != pk:
             raise AttestationError(
                 "embedded ML-DSA-65 public key does not match trusted demo key"
             )
     try:
         t0 = time.perf_counter()
-        ok = ML_DSA_65.verify(pk, pae, base64.b64decode(ml["sig"]))
+        ml_sig = _b64_strict(ml.get("sig"), "ML-DSA-65 signature")
+        ok = ML_DSA_65.verify(pk, pae, ml_sig)
         if not ok:
             raise AttestationError("ML-DSA-65 verify returned False")
         checks[ALG_ML_DSA_65] = {
             "ok": True,
             "keyid": ml.get("keyid"),
             "verify_ms": round((time.perf_counter() - t0) * 1000, 3),
-            "signature_bytes": len(base64.b64decode(ml["sig"])),
+            "signature_bytes": len(ml_sig),
             "public_key_bytes": len(pk),
         }
     except AttestationError:
