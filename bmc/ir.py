@@ -46,6 +46,7 @@ from .ast_nodes import (
     VarType,
 )
 from .st_parser import STParser, parse_st_expr, parse_st_program, tokenize_st
+from .coverage import l5x_aoi_issues, l5x_coverage_issues, plcopen_coverage_issues
 
 __all__ = [
     "AoiCallStmt",
@@ -1267,7 +1268,9 @@ def compile_l5x(
         rewrite_aliases = _StructuredAliasMap(resolved_aliases)
         statements = [_rewrite_stmt_aliases(st, rewrite_aliases) for st in statements]
 
+    coverage_issues = list(l5x_coverage_issues(root))
     if _stmts_contain_aoi(statements):
+        coverage_issues.extend(l5x_aoi_issues(root, statements, aoi_defs))
         statements = _inline_aoi_stmts(
             statements, aoi_defs, variables, [], global_aliases=resolved_aliases
         )
@@ -1336,6 +1339,7 @@ def compile_l5x(
         source_sha256=src_hash,
         raw_logic=tuple(raw_logic),
         aliases=resolved_aliases,
+        incomplete_logic=tuple(dict.fromkeys(coverage_issues)),
     )
 
 
@@ -1417,6 +1421,7 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
         statements=tuple(statements),
         source_sha256=src_hash,
         raw_logic=tuple(raw_logic),
+        incomplete_logic=plcopen_coverage_issues(root),
     )
 
 

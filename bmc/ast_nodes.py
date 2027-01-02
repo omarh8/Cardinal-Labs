@@ -188,3 +188,4 @@ class PLCProgram:
     source_sha256: str
     raw_logic: tuple[str, ...] = field(default_factory=tuple)
     aliases: dict[str, str] = field(default_factory=dict)
+    incomplete_logic: tuple[str, ...] = field(default_factory=tuple)

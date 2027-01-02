@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 import z3
 
+from .coverage import verification_gaps
 from .invariants import SafetyInvariant
 from .ir import (
     AssignStmt,
@@ -72,8 +73,11 @@ class BMCResult:
     smt2_sha256: str
     smt2_query: str
     trace: tuple[ScanStep, ...] = field(default_factory=tuple)
+    unknown_reason: str = ""
 
     def format_trace(self) -> str:
+        if self.unknown_reason:
+            return f"[UNKNOWN] {self.unknown_reason}"
         if not self.trace:
             return f"[{self.verdict}] UNSAT up to {self.max_scans} scan cycles ({self.solve_time_ms:.2f} ms)"
         lines = [
@@ -100,6 +104,7 @@ class BMCResult:
             "solve_time_ms": round(self.solve_time_ms, 3),
             "program_sha256": self.program_sha256,
             "smt2_sha256": self.smt2_sha256,
+            **({"unknown_reason": self.unknown_reason} if self.unknown_reason else {}),
             "trace": [
                 {
                     "scan": s.scan,
@@ -890,6 +895,8 @@ def replay_trace(
     """
     if not trace:
         return False
+    if verification_gaps(program):
+        return False
     vars_map = program.variables
     var_types = {k: v.var_type for k, v in vars_map.items()}
     input_names = {k for k, v in vars_map.items() if v.is_input}
@@ -1029,6 +1036,23 @@ def check_invariant(
     faults (e.g., delayed timers, slow ramps, modular counter wraparounds).
     """
     t0 = time.perf_counter()
+    gaps = verification_gaps(program)
+    if gaps:
+        return BMCResult(
+            controller_id=program.controller_id,
+            fmt=program.fmt,
+            invariant_id=invariant.id,
+            attack_class=invariant.attack_class,
+            status="UNKNOWN",
+            verdict="UNKNOWN",
+            max_scans=max_scans,
+            violation_scan=None,
+            solve_time_ms=(time.perf_counter() - t0) * 1000.0,
+            program_sha256=program.source_sha256,
+            smt2_sha256=hashlib.sha256(b"").hexdigest(),
+            smt2_query="",
+            unknown_reason="; ".join(gaps),
+        )
     vars_map = program.variables
     var_types = {k: v.var_type for k, v in vars_map.items()}
     input_names = sorted(k for k, v in vars_map.items() if v.is_input)
@@ -1232,6 +1256,8 @@ def verify_candidate_trace(
             if vt == "REAL" and (isinstance(val, bool) or not isinstance(val, (int, float))):
                 return False
 
+    if verification_gaps(program):
+        return False
     k = len(candidate_inputs)
     ctx, solver, inputs_by_scan, states_by_scan, _ = _build_unrolled_system(
         program, k, pinned_inputs=candidate_inputs
