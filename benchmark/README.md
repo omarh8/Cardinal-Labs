@@ -110,7 +110,7 @@ Totals: 950 cases, 600 VIOLATION (21 unobservable in exports), 350 COMPLIANT,
 |---|---|
 | `naive-text` | flag a snapshot whose export text differs from the previous snapshot's |
 | `naive-json` | flag a snapshot whose parsed export differs from the previous one (list order significant) |
-| `c3-verifier` | C3 of the reference verifier, `verify.check_logic_and_setpoint_integrity` (code unchanged since v0.5.0): drift against the golden baseline, each drift reconciled with change-log entries for the same item; an entry counts as approved iff its `moc` field is non-empty |
+| `c3-verifier` | Historical C3 of the v0.7.0 verifier, preserved as `verify.check_logic_and_setpoint_integrity_v070`: drift against the golden baseline, each drift reconciled with change-log entries for the same item; an entry counts as approved iff its `moc` field is non-empty |
 | `verifier-c1-c3` | `verify.run_checks`, flag if C1, C2 or C3 fails (C4 is advisory) |
 | `c3+c7-ref` | C3 drift plus the Appendix L predicate (`reference_c7.py`), tolerance 0 s on validity windows |
 | `c3+c7-ref-tol600` | same, tolerance 600 s |

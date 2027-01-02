@@ -27,7 +27,7 @@ from cardinal_bench.generator import read_jsonl_gz  # noqa: E402
 from cardinal_bench.metrics import CADENCES, score, wilson  # noqa: E402
 from cardinal_bench.reference_c7 import check_c3_c7  # noqa: E402
 import verify  # noqa: E402
-from attestation import VERIFIER_VERSION  # noqa: E402
+VERIFIER_VERSION = "0.7.1-defense"  # historical benchmark labels
 
 TOLERANCE_SWEEP = (0, 60, 120, 300, 450, 600, 900, 1800)
 

@@ -28,21 +28,30 @@ Ed25519 **and** ML-DSA-65.
 ## Setup
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
 ```
 
 Python 3.11, 3.12 and 3.13 are tested in CI.
 
 ## Running the tests
 
-Run both suites from the repository root. Together they are the full suite
-(61 tests at v0.7.1):
+Run the full suite from the repository root. This covers both `tests/` and
+`benchmark/tests/`, including subtests (249 tests and 281 subtests on `main`
+after `v0.12.0-defense`; 232 tests and 281 subtests at the `v0.12.0-defense` tag):
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v             # root tests
-.venv/bin/python -m unittest discover -s benchmark/tests -v   # benchmark tests
+.venv/bin/pytest -q                                          # full test suite
+.venv/bin/python benchmark/murder_board.py                   # 60-case synthetic PLC benchmark
 ./run_demo.sh                                                # end-to-end demo + attestation negative tests
 ```
+
+The murder board covers 36 faulty cases and 24 safe controls. Expect 60/60
+expected verdicts, 0% false positives, and 36/36 counterexample witnesses
+confirmed by solver-independent concrete Python replay. Its default run is
+local and does not call external model APIs.
+
+When quoting test counts, identify whether the count belongs to a release tag
+or to `main`.
 
 ## Running the benchmark
 
