@@ -706,4 +706,4 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 
 ## License
 
-Copyright 2026 Cardinal Labs. Apache License 2.0. See [LICENSE](LICENSE).
+Copyright 2026-2027 Cardinal Labs. Apache License 2.0. See [LICENSE](LICENSE).
