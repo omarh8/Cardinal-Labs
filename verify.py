@@ -688,7 +688,18 @@ def check_bmc_formal_safety(
         else:
             raise TypeError(f"unsupported invariant type: {type(inv).__name__}")
 
+    from bmc.coverage import verification_gaps
+    gaps = verification_gaps(program)
     if not inv_objs:
+        if gaps:
+            return {
+                "id": "C5",
+                "name": "Formal multi-scan-cycle safety (Z3 BMC)",
+                "verdict": "ADVISORY",
+                "summary": "C5 returned UNKNOWN: PLC logic is empty or incompletely modeled",
+                "evidence": [f"UNKNOWN: {gap}" for gap in gaps],
+                "bmc_results": [],
+            }
         return {
             "id": "C5",
             "name": "Formal multi-scan-cycle safety (Z3 BMC)",
@@ -748,9 +759,15 @@ def check_bmc_formal_safety(
         else:
             any_unknown = True
             entry["witness_verified"] = None
-            evidence.append(
-                f"UNKNOWN {inv.id} ({inv.attack_class}): solver returned UNKNOWN (k={res.max_scans})"
-            )
+            reason = getattr(res, "unknown_reason", "")
+            if reason:
+                evidence.append(
+                    f"UNKNOWN {inv.id} ({inv.attack_class}): {reason}"
+                )
+            else:
+                evidence.append(
+                    f"UNKNOWN {inv.id} ({inv.attack_class}): solver returned UNKNOWN (k={res.max_scans})"
+                )
         bmc_results.append(entry)
 
     if any_sat:
@@ -761,7 +778,10 @@ def check_bmc_formal_safety(
         )
     elif any_unknown:
         verdict = "ADVISORY"
-        summary = f"Z3 BMC returned UNKNOWN on at least one of {len(inv_objs)} invariant(s)"
+        if gaps:
+            summary = "C5 returned UNKNOWN: PLC logic is empty or incompletely modeled; " + "; ".join(gaps)
+        else:
+            summary = f"Z3 BMC returned UNKNOWN on at least one of {len(inv_objs)} invariant(s)"
     else:
         verdict = "PASS"
         summary = (
