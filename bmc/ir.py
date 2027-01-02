@@ -44,6 +44,8 @@ from .ast_nodes import (
     VarDecl,
     VarExpr,
     VarType,
+    INT_TYPE_WIDTHS,
+    wrap_integer,
 )
 from .st_parser import STParser, parse_st_expr, parse_st_program, tokenize_st
 from .coverage import l5x_aoi_issues, l5x_coverage_issues, plcopen_coverage_issues
@@ -106,7 +108,7 @@ class _AOIParam:
 class _AOIDef:
     name: str
     params: tuple[_AOIParam, ...]
-    local_tags: tuple[tuple[str, VarType, Any, bool], ...]
+    local_tags: tuple[tuple[str, VarType, Any, bool, str], ...]
     statements: tuple[Stmt, ...]
 
 
@@ -172,13 +174,24 @@ def _parse_rll_elements(text: str) -> list[tuple[str, Any]]:
             elems.append(("BRANCH", branches))
             i = j
         else:
-            m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)", s[i:])
+            m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", s[i:])
             if not m:
                 raise ParseError(f"cannot parse RLL instruction near {s[i:i+30]!r}")
             op = m.group(1).upper()
-            args = [a.strip() for a in m.group(2).split(",") if a.strip()]
+            j = i + m.end()
+            depth = 1
+            while j < n and depth > 0:
+                if s[j] == "(":
+                    depth += 1
+                elif s[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth != 0:
+                raise ParseError(f"unbalanced parentheses in RLL instruction {op}")
+            inner = s[i + m.end():j - 1]
+            args = [a for a in _split_top_level(inner, ",") if a]
             elems.append((op, args))
-            i += m.end()
+            i = j
     return elems
 
 
@@ -201,6 +214,11 @@ def _or_exprs(exprs: list[Expr]) -> Expr:
 
 
 _CMP_MAP = {"GRT": ">", "GEQ": ">=", "LES": "<", "LEQ": "<=", "EQU": "=", "NEQ": "<>"}
+
+
+def _rll_arity(op: str, payload: list[str], n: int) -> None:
+    if len(payload) != n:
+        raise ParseError(f"RLL instruction {op} expects {n} operands, got {len(payload)}")
 
 
 def _compile_rll_sequence(
@@ -226,7 +244,20 @@ def _compile_rll_sequence(
         elif op == "XIO":
             cond = _and_exprs([cond, UnaryExpr("NOT", VarExpr(payload[0]))])
         elif op in _CMP_MAP:
+            _rll_arity(op, payload, 2)
             cond = _and_exprs([cond, BinExpr(_CMP_MAP[op], _parse_rll_atom(payload[0]), _parse_rll_atom(payload[1]))])
+        elif op == "LIM":
+            # Logix LIM(Low, Test, High): Low <= Test <= High when Low <= High,
+            # otherwise true outside the band (Test >= Low OR Test <= High).
+            _rll_arity(op, payload, 3)
+            lo_e, t_e, hi_e = (_parse_rll_atom(a) for a in payload)
+            inside = _and_exprs([BinExpr("<=", lo_e, t_e), BinExpr("<=", t_e, hi_e)])
+            outside = _or_exprs([BinExpr(">=", t_e, lo_e), BinExpr("<=", t_e, hi_e)])
+            lim = _or_exprs([
+                _and_exprs([BinExpr("<=", lo_e, hi_e), inside]),
+                _and_exprs([BinExpr(">", lo_e, hi_e), outside]),
+            ])
+            cond = _and_exprs([cond, lim])
         elif op == "OTE":
             stmts.append(AssignStmt(target=payload[0], expr=cond))
         elif op == "OTL":
@@ -235,10 +266,15 @@ def _compile_rll_sequence(
             stmts.append(LatchStmt(target=payload[0], cond=cond, latch_value=False))
         elif op == "MOV":
             stmts.append(IfStmt(branches=((cond, (AssignStmt(payload[1], _parse_rll_atom(payload[0])),)),)))
-        elif op in ("ADD", "SUB", "MUL"):
-            sym = {"ADD": "+", "SUB": "-", "MUL": "*"}[op]
+        elif op in ("ADD", "SUB", "MUL", "DIV", "MOD"):
+            _rll_arity(op, payload, 3)
+            sym = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/", "MOD": "MOD"}[op]
             expr = BinExpr(sym, _parse_rll_atom(payload[0]), _parse_rll_atom(payload[1]))
             stmts.append(IfStmt(branches=((cond, (AssignStmt(payload[2], expr),)),)))
+        elif op == "CPT":
+            # CPT(Dest, Expression): expression uses ST operator syntax.
+            _rll_arity(op, payload, 2)
+            stmts.append(IfStmt(branches=((cond, (AssignStmt(payload[0], parse_st_expr(payload[1])),)),)))
         elif op == "TON":
             name = payload[0]
             pt = int(payload[1])
@@ -360,6 +396,23 @@ def _coerce_initial(val: Any, vtype: VarType) -> bool | int | float:
     if vtype == "REAL":
         return float(val)
     return int(val)
+
+
+def _int_meta(raw_type: str | None) -> dict[str, Any]:
+    """VarDecl keyword arguments for a declared fixed-width integer type."""
+    if not raw_type:
+        return {}
+    w = INT_TYPE_WIDTHS.get(raw_type.strip().upper())
+    if w is None:
+        return {}
+    return {"int_bits": w[0], "int_signed": w[1]}
+
+
+def _wrap_initial(val: bool | int | float, raw_type: str | None) -> bool | int | float:
+    meta = _int_meta(raw_type)
+    if meta and isinstance(val, int) and not isinstance(val, bool):
+        return wrap_integer(val, meta["int_bits"], meta["int_signed"])
+    return val
 
 
 def _parse_bounds_from_desc(desc: str) -> tuple[int | float | None, int | float | None, bool]:
@@ -874,7 +927,7 @@ def _expand_udt_tag(
             )
         else:
             vtype = _map_plc_type(m.raw_type)
-            init = _coerce_initial(struct_vals.get(rel_path, m.default), vtype)
+            init = _wrap_initial(_coerce_initial(struct_vals.get(rel_path, m.default), vtype), m.raw_type)
             variables[full_name] = VarDecl(
                 name=full_name,
                 var_type=vtype,
@@ -883,6 +936,7 @@ def _expand_udt_tag(
                 is_safety=is_safety,
                 min_val=lo,
                 max_val=hi,
+                **_int_meta(m.raw_type),
             )
 
 
@@ -898,7 +952,7 @@ def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
         if not aoi_name:
             continue
         params: list[_AOIParam] = []
-        local_tags: list[tuple[str, VarType, Any, bool]] = []
+        local_tags: list[tuple[str, VarType, Any, bool, str]] = []
         for sub in aoi_el:
             sname = local_name(sub.tag)
             if sname == "Parameters":
@@ -927,7 +981,8 @@ def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
                     ltname = lt_el.attrib.get("Name")
                     if not ltname:
                         continue
-                    vtype = _map_plc_type(lt_el.attrib.get("DataType", "INT"))
+                    lt_raw = lt_el.attrib.get("DataType", "INT")
+                    vtype = _map_plc_type(lt_raw)
                     ltdesc = ""
                     ltdefault: Any = _default_for_type(vtype)
                     for ltc in lt_el:
@@ -936,7 +991,7 @@ def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
                             ltdesc = ltc.text.strip()
                         elif ltcn == "DefaultData" and ltc.text and ltc.text.strip():
                             ltdefault = _coerce_initial(parse_scalar(ltc.text.strip()), vtype)
-                    local_tags.append((ltname, vtype, ltdefault, "[SAFETY]" in ltdesc.upper()))
+                    local_tags.append((ltname, vtype, _wrap_initial(ltdefault, lt_raw), "[SAFETY]" in ltdesc.upper(), lt_raw))
 
         stub = _AOIDef(name=aoi_name, params=tuple(params), local_tags=tuple(local_tags), statements=())
         stubs[aoi_name.upper()] = stub
@@ -1033,11 +1088,12 @@ def _inline_aoi_stmts(
                     variables[scoped] = VarDecl(
                         name=scoped,
                         var_type=vtype,
-                        initial=_coerce_initial(p.default, vtype),
+                        initial=_wrap_initial(_coerce_initial(p.default, vtype), p.raw_type),
                         is_input=False,
                         is_safety=p.is_safety,
+                        **_int_meta(p.raw_type),
                     )
-            for lt_name, lt_type, lt_init, lt_safety in aoi.local_tags:
+            for lt_name, lt_type, lt_init, lt_safety, lt_raw in aoi.local_tags:
                 scoped = f"{inst_scope}.{lt_name}"
                 rename_map[lt_name] = scoped
                 if scoped not in variables:
@@ -1047,6 +1103,7 @@ def _inline_aoi_stmts(
                         initial=lt_init,
                         is_input=False,
                         is_safety=lt_safety,
+                        **_int_meta(lt_raw),
                     )
             fb_names = _collect_fb_names(aoi.statements)
             for fb in fb_names:
@@ -1164,11 +1221,12 @@ def _parse_l5x_tags_container(
         variables[name] = VarDecl(
             name=name,
             var_type=vtype,
-            initial=val,
+            initial=_wrap_initial(val, raw_dtype),
             is_input=is_input,
             is_safety=is_safety,
             min_val=lo,
             max_val=hi,
+            **_int_meta(raw_dtype),
         )
 
 
@@ -1367,20 +1425,22 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
             if not vname:
                 continue
             vtype: VarType = "INT"
+            raw_t = ""
             val: Any = 0
             doc = ""
             for sub in el:
                 sname = local_name(sub.tag)
                 if sname == "type":
                     for tchild in sub:
-                        vtype = _map_plc_type(local_name(tchild.tag))
+                        raw_t = local_name(tchild.tag)
+                        vtype = _map_plc_type(raw_t)
                 elif sname == "initialValue":
                     for iv in sub.iter():
                         if local_name(iv.tag) == "simpleValue" and "value" in iv.attrib:
                             val = parse_scalar(iv.attrib["value"])
                 elif sname == "documentation":
                     doc = "".join(sub.itertext()).strip()
-            val = _coerce_initial(val, vtype)
+            val = _wrap_initial(_coerce_initial(val, vtype), raw_t)
             lo, hi, desc_in = _parse_bounds_from_desc(doc)
             is_safety = "[SAFETY]" in doc.upper()
             variables[vname] = VarDecl(
@@ -1391,6 +1451,7 @@ def compile_plcopen(source: str | bytes | Path) -> PLCProgram:
                 is_safety=is_safety,
                 min_val=lo,
                 max_val=hi,
+                **_int_meta(raw_t),
             )
         elif ename == "ST":
             for sub in el.iter():
