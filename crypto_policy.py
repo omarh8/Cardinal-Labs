@@ -60,8 +60,17 @@ DEFAULT_PQC_TARGET_SCHEMES: tuple[str, ...] = ("LMS-SHA256/192", "ML-DSA-65")
 _UNKNOWN_TOKENS = {"", "unknown", "none", "null", "na", "n/a", "unspecified", "notobserved"}
 
 
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+
+
 def _compact(name: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", name.lower())
+    return _NON_ALNUM.sub("", name.lower())
+
+
+_UNKNOWN_COMPACT = frozenset(_compact(t) for t in _UNKNOWN_TOKENS)
+_PAREN_RE = re.compile(r"^(.*?)\((.*)\)\s*$")
+_RSA_RE = re.compile(r"(?:rsa(?:pss|ssa)?|rsassapkcs1v15)(\d{3,5})?")
+_DH_RE = re.compile(r"(?:dh|modp|diffiehellman|ffdh)(?:group)?(\d{1,5})")
 
 
 # Exact compact-name table. Lookup is exact so that lookalikes such as
@@ -165,8 +174,11 @@ def _strip_hash_affixes(raw: str) -> str:
 def _classify_single(name: str) -> dict[str, Any]:
     raw = name.strip()
     key = _compact(raw)
-    if raw.lower() in _UNKNOWN_TOKENS or key in {_compact(t) for t in _UNKNOWN_TOKENS}:
+    if key in _UNKNOWN_COMPACT or raw.lower() in _UNKNOWN_TOKENS:
         return {"tier": TIER_UNKNOWN, "family": None, "canonical": None}
+    hit = _TABLE.get(key)
+    if hit is not None:
+        return {"tier": hit[0], "family": hit[1], "canonical": raw}
     # Parenthetical curve alias, e.g. "ECDSA P256 (secp256r1)": accept the full
     # name, the name without the parenthetical, or the parenthetical alone.
     candidates = [key]
@@ -175,18 +187,17 @@ def _classify_single(name: str) -> dict[str, Any]:
     stripped = _strip_hash_affixes(raw)
     if stripped != raw:
         candidates.append(_compact(stripped))
-    m = re.match(r"^(.*?)\((.*)\)\s*$", raw)
+    m = _PAREN_RE.match(raw)
     if m:
         candidates += [_compact(m.group(1)), _compact(m.group(2))]
+    for cand in candidates[1:]:
+        hit = _TABLE.get(cand)
+        if hit is not None:
+            return {"tier": hit[0], "family": hit[1], "canonical": raw}
     for cand in candidates:
-        if cand in _TABLE:
-            tier, family = _TABLE[cand]
-            return {"tier": tier, "family": family, "canonical": raw}
-    for cand in candidates:
-        m = re.fullmatch(r"(?:rsa(?:pss|ssa)?|rsassapkcs1v15)(\d{3,5})?", cand)
-        if m:
+        if _RSA_RE.fullmatch(cand):
             return {"tier": TIER_LONG_TERM, "family": "RSA", "canonical": raw}
-        m = re.fullmatch(r"(?:dh|modp|diffiehellman|ffdh)(?:group)?(\d{1,5})", cand)
+        m = _DH_RE.fullmatch(cand)
         if m:
             n = int(m.group(1))
             # IKE/MODP group numbers are small; bit sizes are >= 512.
