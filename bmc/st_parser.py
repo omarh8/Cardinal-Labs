@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from parsers.common import ParseError
+from parsers.common import ParseError, parse_based_int
 
 from .ast_nodes import (
     AoiCallStmt,
@@ -61,11 +61,15 @@ _ST_TOKEN_RE = re.compile(
     | (?P<SLASH>/)
     | (?P<LPAREN>\()
     | (?P<RPAREN>\))
+    | (?P<LBRACKET>\[)
+    | (?P<RBRACKET>\])
     | (?P<COMMA>,)
     | (?P<SEMI>;)
+    | (?P<BASED_INT>(?:2|8|10|16)\#[0-9A-Za-z_]+)
     | (?P<FLOAT>\d+\.\d+)
     | (?P<INT>\d+)
     | (?P<IDENT>[A-Za-z_][A-Za-z0-9_.]*)
+    | (?P<DOT>\.)
     """,
     re.VERBOSE | re.DOTALL,
 )
@@ -172,6 +176,7 @@ class STParser:
             target = self.consume("IDENT")[1]
             if self.peek()[0] == "LPAREN":
                 return self.parse_aoi_call(target)
+            target = self._parse_var_ref(target)
             self.consume("ASSIGN")
             expr = self.parse_expr()
             if self.peek()[0] == "SEMI":
@@ -250,13 +255,60 @@ class STParser:
                 continue
             return nxt == "COLON"
 
+    def _parse_int_literal(self) -> int:
+        kind, val = self.peek()
+        if kind == "INT":
+            self.consume("INT")
+            return int(val)
+        if kind == "BASED_INT":
+            self.consume("BASED_INT")
+            parsed = parse_based_int(val)
+            if parsed is None:
+                raise ParseError(f"invalid based integer literal: {val!r}")
+            return parsed
+        raise ParseError(f"expected integer literal, got {(kind, val)!r}")
+
     def _parse_signed_int(self) -> int:
         neg = False
         if self.peek()[0] == "MINUS":
             self.consume("MINUS")
             neg = True
-        v = int(self.consume("INT")[1])
+        v = self._parse_int_literal()
         return -v if neg else v
+
+    def _parse_var_ref(self, base: str) -> str:
+        """Parse optional constant integer array subscripts and dotted member suffixes."""
+        ref = base
+        while self.peek()[0] in ("LBRACKET", "DOT"):
+            if self.peek()[0] == "LBRACKET":
+                self.consume("LBRACKET")
+                indices: list[str] = []
+                while True:
+                    tok = self.peek()
+                    if tok[0] not in ("INT", "BASED_INT"):
+                        raise ParseError(
+                            f"dynamic or non-constant array index is not supported in {ref}[...]: got {tok!r}"
+                        )
+                    idx_val = self._parse_int_literal()
+                    if self.peek()[0] not in ("COMMA", "RBRACKET"):
+                        raise ParseError(
+                            f"dynamic or non-constant array index expression is not supported in {ref}[...]: got {self.peek()!r}"
+                        )
+                    indices.append(str(idx_val))
+                    if self.peek()[0] == "COMMA":
+                        self.consume("COMMA")
+                        continue
+                    break
+                self.consume("RBRACKET")
+                ref = f"{ref}[{','.join(indices)}]"
+            else:
+                self.consume("DOT")
+                tok = self.peek()
+                if tok[0] in ("IDENT", "INT"):
+                    ref = f"{ref}.{self.consume()[1]}"
+                else:
+                    raise ParseError(f"expected member name after '.' in {ref}, got {tok!r}")
+        return ref
 
     def parse_case(self) -> IfStmt:
         """Compile IEC 61131-3 CASE selector OF ... END_CASE; into an equivalent IfStmt."""
@@ -505,9 +557,8 @@ class STParser:
         if kind == "FALSE":
             self.consume("FALSE")
             return LitExpr(False)
-        if kind == "INT":
-            self.consume("INT")
-            return LitExpr(int(val))
+        if kind in ("INT", "BASED_INT"):
+            return LitExpr(self._parse_int_literal())
         if kind == "FLOAT":
             self.consume("FLOAT")
             return LitExpr(float(val))
@@ -531,7 +582,7 @@ class STParser:
                 if func == "PREV" and not isinstance(args[0], VarExpr):
                     raise ParseError("PREV() argument must be a variable name")
                 return CallExpr(func=func, args=tuple(args))
-            return VarExpr(val)
+            return VarExpr(self._parse_var_ref(val))
         raise ParseError(f"unexpected token in expression: {(kind, val)!r}")
 
 
