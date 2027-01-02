@@ -1,5 +1,109 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Rockwell `NOP` and `GT` instructions, array tags, and based numeric literals (#9).
+
+### Changed
+- `VERIFIER_VERSION` → `0.12.0-defense`. The signed vectors in
+  `spec/test-vectors/vectors-v1.json` were regenerated because the version is
+  part of the signed statement (TV-1: 3,828 → 3,829 JCS bytes). The attestation
+  format and all accept/reject outcomes are unchanged; earlier attestations
+  still verify.
+
+## v0.12.0-defense — 2027-01-01
+
+### Added
+- **IEC 61131-3 fixed-width integer semantics** in Z3 bounded model checking:
+  integer wraparound on stores, division truncating toward zero, `MOD` with the
+  sign of the dividend, and division-by-zero faults (#6). Intermediate results
+  remain exact.
+
+### Fixed
+- **Fail-closed PLC coverage:** C5 returns `ADVISORY` with solver verdict
+  `UNKNOWN`, instead of `PASS`, for empty exports or unsupported/unmodeled PLC
+  routines, including SFC, FBD, and protected or unmodeled AOIs (#8).
+
+### Changed
+- Copyright notices in `LICENSE` and `README.md` updated to 2026-2027 (#7).
+
+## v0.11.0-defense — 2026-12-31
+
+### Added
+- C4 advisory migration tiers (`URGENT`, `ACCELERATED`, `LONG_TERM`,
+  `POST_QUANTUM`, `UNKNOWN`), hybrid-scheme evaluation under `require_both` or
+  `accept_either`, provenance for `update_path_accepts_pqc`, and the read-only
+  `build_crypto_inventory` helper.
+
+### Changed
+- C4 algorithm matching tolerates case, whitespace and punctuation;
+  `update_path_accepts_pqc` is parsed as a strict boolean.
+- L5X, PLCopen and SCADA CSV imports without observed signing metadata record
+  `unknown` instead of assuming `ECDSA-P256`. Default migration targets are
+  `LMS-SHA256/192` and `ML-DSA-65`.
+- Hybrid attestation rejects non-canonical base64 signatures and embedded keys,
+  and raises `AttestationError` for malformed entries.
+- `spec/test-vectors/vectors-v1.json` regenerated for the additional signed C4
+  fields; outcomes unchanged, and earlier attestations still verify.
+
+## v0.10.0-defense — 2026-12-30
+
+### Added
+- IEC 61131-3 function blocks: `SR`/`RS` latches, `TOF`/`TP` timers,
+  `R_TRIG`/`F_TRIG` edge detectors, and `CTD`/`CTUD` counters.
+- L5X UDT member access through dotted paths and Add-On Instruction (AOI)
+  expansion, rejecting recursive AOIs.
+- Whole-structure and nested UDT alias resolution across Structured Text, ladder
+  logic, subroutines and AOI bodies, preserving local shadowing and safety
+  markings and rejecting circular aliases.
+- **Cross-artifact Check C6:** strict Modbus/DNP3 register-map validation;
+  rejects writable mappings to PLC `[SAFETY]` tags, enclosing structures, their
+  aliases, and individual bits of safety tags.
+
+## v0.9.0-defense — 2026-12-30
+
+### Added
+- IEC 61131-3 Structured Text front-end (`bmc/st_parser.py`): `CASE`,
+  `ABS`/`MIN`/`MAX`/`LIMIT`/`SEL`/`PREV`, `JSR()` calls, and ordered L5X
+  `<STContent>` lines.
+- Multi-routine L5X `JSR` inlining starting from `MainRoutineName`; circular or
+  missing call targets are rejected and uncalled routines are isolated.
+- Cross-scan rate-of-change invariants with `PREV(var)` in Z3, k-induction and
+  concrete witness replay.
+- **Check C6** (`parsers/register_map.py`): detects overlapping Modbus/DNP3
+  register ranges, writable safety-interlock points and out-of-bounds scaling,
+  sealed in the hybrid attestation.
+
+## v0.8.0-defense — 2026-12-30
+
+### Added
+- **Check C5:** Z3 multi-scan-cycle bounded model checking (`bmc/`) integrated
+  into `verify.py` (`verify_unified`, `--bmc-program`, `--bmc-invariant`), sealing
+  C1–C5 findings and PLC program digests into one hybrid attestation.
+- Incremental single-context Z3 solver, linearized `CTU` wraparound,
+  k-induction (`SAFE_INDUCTIVE`), adaptive deepening up to `k=24`, and
+  solver-independent concrete Python `replay_trace()`.
+- Transitive L5X `AliasFor` resolution with cycle detection, program-scoped L5X
+  tags, and PLCopen local variables and nested `<xhtml>` extraction.
+- 60-case murder board (`benchmark/murder_board.py`), self-play RLVR oracle, and
+  adversarial BMC and parser benchmark (`benchmark/adversarial_gen.py`,
+  `benchmark/rsi_eval.py`).
+
+### Fixed
+- SCADA CSV parser rejects duplicate headers and NUL bytes.
+
+## v0.7.2-defense — 2026-12-26
+
+### Added
+- RFC 6962 SHA-256 Merkle attestation log (`merkle_log.py`), determinism fuzz
+  harness, systems profiler (`benchmark/systems_bench.py`) and systems
+  architecture documentation.
+- Read-only industrial export parsers for L5X, PLCopen XML and SCADA CSV.
+- RLVR reward environment and training harness (`rlvr/`), adversarial benchmark,
+  and optional GPU scripts.
+- `AGENTS.md`, `CONTRIBUTING.md`, GitHub Actions CI and gitleaks secret scanning.
+
 ## v0.7.1-defense — 2026-12-10
 
 ### Fixed

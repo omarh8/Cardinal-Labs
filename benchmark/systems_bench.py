@@ -39,6 +39,9 @@ TCB_FILES = (
     "attestation.py",
     "moc.py",
     "merkle_log.py",
+    "crypto_policy.py",
+    *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "bmc").glob("*.py")),
+    *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "parsers").glob("*.py")),
 )
 
 
@@ -350,7 +353,7 @@ def render_markdown(res: dict[str, object]) -> str:
         f"- **Measured:** `{res['measured_at_utc']}`",
         f"- **CPU:** `{env['cpu_model']}` ({env['logical_cpus']} logical cores)",
         f"- **OS / Python:** `{env['os']}` · Python `{env['python_version']}`",
-        f"- **Offline Verification TCB:** `{tcb['total_code_loc']}` non-blank, non-comment LOC across 4 files",
+        f"- **Offline Verification TCB:** `{tcb['total_code_loc']}` non-blank, non-comment LOC across {len(tcb['files'])} files",
         "",
         "## 1. Single-PLC C1-C4 Verification",
         "| Metric | Value |",

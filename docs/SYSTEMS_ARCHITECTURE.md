@@ -1,21 +1,24 @@
 # Cardinal Verifier — Systems Architecture & Failure-Mode Specification
 
-**Version:** `0.7.1-defense` (Apache-2.0, read-only, offline)  
-**Benchmark snapshot:** `benchmark/systems_bench_results.json` (measured `2026-12-21T21:43:23Z` on `Intel(R) Xeon(R) Processor`, 8 logical cores, `Linux 6.12.115+ x86_64`, Python `3.13.5`)
+**Version:** `0.12.0-defense` (Apache-2.0, read-only, offline); code sizes reflect `main`, including unreleased changes after the `v0.12.0-defense` tag  
+**Historical benchmark snapshot (2026-12-21, recorded as `0.7.1-defense`):** `benchmark/systems_bench_results.json` (measured `2026-12-21T21:43:23Z` on `Intel(R) Xeon(R) Processor`, 8 logical cores, `Linux 6.12.115+ x86_64`, Python `3.13.5`)
 
 ---
 
 ## 1. Trusted Computing Base (TCB) & Non-Goals
 
-The offline verification TCB consists of four auditable Python modules totaling **1,660 non-blank, non-comment LOC** (counted via `tokenize` in `benchmark/systems_bench.py`):
+On `main`, the offline verification TCB consists of twenty auditable Python modules totaling **7,586 non-blank, non-comment LOC** (counted via `tokenize` in `benchmark/systems_bench.py`). The Z3 solver and third-party cryptographic and canonicalization libraries are external dependencies outside these Python counts.
 
 | Module | Code LOC | Raw Lines | Size (B) | Responsibility |
 |---|---:|---:|---:|---|
-| `verify.py` | 652 | 841 | 39,139 | Deterministic `C1–C4` predicate evaluation and report rendering |
-| `attestation.py` | 470 | 565 | 20,110 | RFC 8785 JCS canonicalization, DSSEv1 PAE framing, hybrid Ed25519 + ML-DSA-65 sign/verify |
+| `verify.py` | 1,078 | 1,328 | 59,586 | Deterministic `C1–C6` predicate evaluation, unified verification and report rendering |
+| `attestation.py` | 488 | 592 | 21,246 | RFC 8785 JCS canonicalization, DSSEv1 PAE framing, hybrid Ed25519 + ML-DSA-65 sign/verify |
 | `merkle_log.py` | 353 | 442 | 15,440 | Content-addressed RFC 6962 SHA-256 Merkle log, O(log N) inclusion & consistency proofs |
 | `moc.py` | 185 | 260 | 11,250 | Management-of-Change (MoC) register seal verification, scope/window/origin reconciliation |
-| **Total Offline TCB** | **1,660** | **2,108** | **85,939** | **Zero network I/O, zero PLC sessions, zero write paths** |
+| `crypto_policy.py` | 213 | 308 | 13,809 | Advisory `C4` cryptographic migration-readiness policy and provenance |
+| `bmc/*.py` (8 modules) | 4,138 | 4,707 | 184,089 | PLC IR, Structured Text parsing, coverage checks, Z3 bounded model checking (`C5`), concrete witness replay and BMC attestation |
+| `parsers/*.py` (7 modules) | 1,131 | 1,344 | 50,880 | Read-only L5X, PLCopen and SCADA CSV parsing and Modbus/DNP3 register-map verification (`C6`) |
+| **Total Offline TCB** | **7,586** | **8,981** | **356,300** | **Zero network I/O, zero PLC sessions, zero write paths** |
 
 ### Trust Boundaries (What Is Proved vs. What Is Trusted)
 
@@ -39,20 +42,21 @@ Both signatures are computed over the DSSE Pre-Authentication Encoding (PAE), wh
 ```text
 +--------+---+--------------+---+-----------------------------+---+--------------+---+------------------+
 | DSSEv1 |   | len(type)    |   | payloadType (UTF-8)         |   | len(body)    |   | JCS(statement)   |
-| 6 B    |1 B| ASCII dec    |1 B| 29 B                        |1 B| ASCII dec    |1 B| N bytes (UTF-8)  |
+| 6 B    |1 B| ASCII dec    |1 B| 28 B                        |1 B| ASCII dec    |1 B| N bytes (UTF-8)  |
 +--------+---+--------------+---+-----------------------------+---+--------------+---+------------------+
-  "DSSEv1" 0x20    "29"     0x20 "application/vnd.in-toto+json" 0x20  "3575"     0x20  RFC 8785 bytes
+  "DSSEv1" 0x20    "28"     0x20 "application/vnd.in-toto+json" 0x20  "3829"     0x20  RFC 8785 bytes
 ```
 
 - `verify_envelope()` re-parses `body` and enforces `jcs_dumps(json.loads(body)) == body`, rejecting non-canonical JSON even if signed.
 - `len(body)` is the **UTF-8 byte length**, never the Unicode code-point count (verified in `spec/canonical_vectors.json`).
+- The lengths above are for the current TV-1 vector in `spec/test-vectors/vectors-v1.json`.
 
 ### 2.2 Verifier-Pinned Hybrid Signature Envelope
 
 ```text
 DSSE Envelope (JSON)
 ├── payloadType : "application/vnd.in-toto+json"          (authenticated via PAE)
-├── payload     : base64(JCS(in-toto Statement v1))       (3,575 B canonical example)
+├── payload     : base64(JCS(in-toto Statement v1))       (3,829 B TV-1 example)
 └── signatures  : exact cardinality = 2 (verifier-pinned REQUIRED_ALGS)
     ├── [0] alg = "ed25519"
     │       sig = base64(64 B)    | pubkey = 32 B         (OpenSSL C via cryptography)
@@ -86,7 +90,7 @@ Because `MerkleTree` caches complete power-of-two levels `levels[h][i] = MTH(D[i
 
 ## 3. Complexity & Measured Performance
 
-All measurements below were produced by `python3 benchmark/systems_bench.py` on `Intel(R) Xeon(R) Processor` (8 logical cores), `Linux 6.12.115+ x86_64`, Python `3.13.5`.
+All measurements below are a **historical snapshot** recorded on 2026-12-21 (recorded verifier version `0.7.1-defense`) by `python3 benchmark/systems_bench.py` on `Intel(R) Xeon(R) Processor` (8 logical cores), `Linux 6.12.115+ x86_64`, Python `3.13.5`. They are preserved in `benchmark/systems_bench_results.json`, including the 3,575-byte payload used for the cryptographic measurements, and do not represent current `main` performance.
 
 ### 3.1 Single-PLC `C1–C4` Verification (`2,000` iterations)
 
@@ -160,11 +164,13 @@ Peak heap delta stays flat at **4.3 KB** across `N = 100 .. 10,000` (`O(1)` work
 
 ```bash
 # 1. Run all unit, MoC, parser, RLVR, Merkle, determinism fuzz, and benchmark tests
-.venv/bin/python -m unittest discover -v
-.venv/bin/python -m unittest discover -s benchmark/tests -v
+.venv/bin/pytest -q
+
+# Run the 60-case synthetic PLC benchmark and concrete witness replay
+.venv/bin/python benchmark/murder_board.py
 
 # 2. Reproduce hardware-stamped systems latency, scaling, crypto & Merkle benchmarks
-.venv/bin/python benchmark/systems_bench.py
+.venv/bin/python benchmark/systems_bench.py --out /tmp/systems_bench_results.json
 
 # 3. Build and verify an offline RFC 6962 Merkle proof over fleet attestations
 .venv/bin/python merkle_log.py build reports/attestations/*.intoto.json
