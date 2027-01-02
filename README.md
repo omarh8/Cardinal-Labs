@@ -6,7 +6,7 @@
 
 # Cardinal Labs — Cardinal Verifier (defense-only, read-only)
 
-**Cardinal Labs** — Apache License 2.0 · [`v0.11.0-defense`](https://github.com/omarh8/Cardinal-Labs/releases/tag/v0.11.0-defense)
+**Cardinal Labs** — Apache License 2.0 · [`v0.12.0-defense`](https://github.com/omarh8/Cardinal-Labs/releases/tag/v0.12.0-defense)
 
 ## Verify this repository with one command
 
@@ -19,14 +19,14 @@ Z3 benchmark on CPU:
 git clone https://github.com/omarh8/Cardinal-Labs && cd Cardinal-Labs && python3 -m venv .v && .v/bin/pip install -r requirements.txt pytest && .v/bin/pytest -q && .v/bin/python benchmark/murder_board.py
 ```
 
-Expected result on `main`: **227/227 tests passing** (203 in `tests/` and 24 in
-`benchmark/tests/`), plus 217/217 subtests passing, and 60/60 self-authored
+Expected result on `main`: **249/249 tests passing** (225 in `tests/` and 24 in
+`benchmark/tests/`), plus 281/281 subtests passing, and 60/60 self-authored
 synthetic cases matching their
 expected Z3 verdicts. The 60-case result is a deterministic checker
 consistency check, not a trained-model or field result (see
 [Z3 bounded model checking](#z3-multi-scan-bounded-model-checking-bmc)).
 The Z3 checker and the Modbus/DNP3 register-map verifier are included in the
-`v0.11.0-defense` tag. Use `main` for the latest changes. The
+`v0.12.0-defense` tag. Use `main` for the latest changes. The
 systems profiler is separate: `.v/bin/python benchmark/systems_bench.py`.
 
 Full documentation: [cardinallab.io/docs](https://cardinallab.io/docs) ·
@@ -101,7 +101,7 @@ devices, networks or production systems.
 ## Where this repository fits
 
 This repository is the **first beachhead**: the open-source, defense-only,
-read-only **deterministic OT/ICS verifier** (`v0.11.0-defense`). It does four
+read-only **deterministic OT/ICS verifier** (`v0.12.0-defense`). It does four
 things to exported controller state: **Export, Compare, Reconcile, Attest**.
 It compares a simulated plant's exported state to an approved baseline,
 reconciles each difference against the management-of-change (MOC) register,
@@ -119,10 +119,10 @@ It is the piece of the plan that exists today, and it is meant to serve as:
 
 | Item | Status |
 |---|---|
-| OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.11.0-defense`) |
-| Z3 multi-scan bounded model checker ([`bmc/`](bmc/)) and 60-case synthetic suite | **Implemented and shipped** in this repository (`v0.11.0-defense`) as optional Check C5. Checks supplied safety invariants over multiple scan cycles, including IEC 61131-3 function blocks, L5X UDTs and AOIs, and whole-structure aliases. On `main` (unreleased): fixed-width integer semantics (wraparound, truncating division, MOD sign, division-by-zero faults) |
-| Modbus/DNP3 register-map verifier ([`parsers/register_map.py`](parsers/register_map.py)) | **Implemented and shipped** in this repository (`v0.11.0-defense`) as optional Check C6, including cross-artifact checks between PLC programs and Modbus/DNP3 register maps |
-| Cryptographic migration readiness ([`crypto_policy.py`](crypto_policy.py)) | **Implemented and shipped** in this repository (`v0.11.0-defense`) as part of advisory Check C4, including signing-metadata provenance and a read-only migration inventory |
+| OT/ICS verifier (C1–C4 checks, MOC reconciliation, attestation) | **Implemented and shipped** in this repository (`v0.12.0-defense`) |
+| Z3 multi-scan bounded model checker ([`bmc/`](bmc/)) and 60-case synthetic suite | **Implemented and shipped** in this repository (`v0.12.0-defense`) as optional Check C5. Checks supplied safety invariants over multiple scan cycles, including IEC 61131-3 function blocks, L5X UDTs and AOIs, and whole-structure aliases. Introduced in `v0.12.0-defense`: IEC 61131-3 fixed-width integer semantics (wraparound, truncating division, MOD sign, division-by-zero faults) and fail-closed PLC coverage (`ADVISORY` with solver verdict `UNKNOWN` for empty exports or unsupported/unmodeled PLC routines). On `main` (unreleased): Rockwell ladder `NOP()` and `GT`, constant-indexed array tags, and based numeric literals |
+| Modbus/DNP3 register-map verifier ([`parsers/register_map.py`](parsers/register_map.py)) | **Implemented and shipped** in this repository (`v0.12.0-defense`) as optional Check C6, including cross-artifact checks between PLC programs and Modbus/DNP3 register maps |
+| Cryptographic migration readiness ([`crypto_policy.py`](crypto_policy.py)) | **Implemented and shipped** in this repository (`v0.12.0-defense`) as part of advisory Check C4, including signing-metadata provenance and a read-only migration inventory |
 | Cardinal-Bench synthetic benchmark | **Implemented** (see limits below) |
 | `+1` / `-1` / `0` reward interface | **Implemented** as the RLVR reward environment in [`rlvr/`](rlvr/README.md), backed by the shipped verifier; includes a CPU loop smoke test and a GPU-ready GRPO training and ablation harness |
 | Cybersecurity foundation model | **In design and development. Not yet trained.** No weights, checkpoints or model results exist or are claimed |
@@ -186,7 +186,7 @@ The model **proposes**; the verifier **decides**.
 | **Coverage of every weakness** | A defender must cover every weakness, so coverage depends on systematic, extensible checks: check catalogs, read-only vendor adapters that map each vendor's exports into one representation, and a library of de-identified drift patterns. |
 
 **Honest limits.** This is a design, not a result. Only the OT/ICS verifier
-(`v0.11.0-defense`), the Z3 bounded model checker (`bmc/`), the hybrid
+(`v0.12.0-defense`), the Z3 bounded model checker (`bmc/`), the hybrid
 attestation format, the RLVR reward environment and harness (`rlvr/`) and the
 scoping exist. The
 model, the synthetic data factories, the vendor
@@ -240,7 +240,7 @@ positioning rests on three structural differences:
 | **2. Deterministic, read-only proof with trained abstention** | Probabilistic model output, oriented toward finding and validating vulnerabilities. | The verifier decides questions about exported state from explicit predicates, never writes to or commands the monitored system, and seals each run as a hybrid Ed25519 + ML-DSA-65 attestation a third party can verify offline. The model is meant to be trained with verifiable rewards (`+1` / `-1` / `0`) so that it abstains when evidence is missing, and only verifier-confirmed claims reach a signed report. The verifier and reward environment are **shipped**; the abstention-trained model is **not trained**. |
 | **3. Zero-token pre-filtering and owned weights** | Usage is billed per token (Titanium: $6 input / $30 output per million), which is costly for continuous checks over large volumes of security telemetry. | `verify.py` and the L5X, PLCopen and SCADA CSV parsers are **designed** to settle most routine checks at zero tokens before any model inference, with owned weights for the slice that needs reasoning. The share filtered is a design target, not a measured production result. |
 
-**Shipped today:** the OT/ICS verifier (`v0.11.0-defense`), the Z3 bounded
+**Shipped today:** the OT/ICS verifier (`v0.12.0-defense`), the Z3 bounded
 model checker (`bmc/`), the Modbus/DNP3 register-map verifier, the hybrid
 attestation format, the industrial export parsers, Cardinal-Bench and the
 adversarial benchmark, and the RLVR reward environment and harness.
@@ -433,7 +433,7 @@ Cardinal-Bench cases.
 | `parsers/register_map.py` | Read-only Modbus/DNP3 register-map verifier (C6) detecting overlapping register ranges, writable safety-interlock points, cross-artifact PLC `[SAFETY]` tag writable exposure, out-of-bounds scaling, and invalid configs/address/access modes |
 | `bmc/attest.py` | Seals BMC results, with SHA-256 digests of the program and SMT-LIB2 query, in the hybrid Ed25519 + ML-DSA-65 attestation |
 
-**New on `main` (Cycle 5, unreleased): IEC 61131-3 / Logix integer semantics.**
+**Introduced in `v0.12.0-defense` (Cycle 5): IEC 61131-3 / Logix integer semantics.**
 
 - **Fixed-width types:** `SINT`/`INT`/`DINT`/`LINT`, `USINT`/`UINT`/`UDINT`/`ULINT`
   and `BYTE`/`WORD`/`DWORD`/`LWORD` carry their width and signedness from
@@ -454,6 +454,15 @@ Cardinal-Bench cases.
   variables are inferred Houdini-style (hold initially, jointly preserved by
   one scan) and assumed on induction states. This keeps proofs that wraparound
   would otherwise block, such as a counter clamped at 25.
+
+**Fail-closed PLC coverage in `v0.12.0-defense`.** C5 returns `ADVISORY` with
+solver verdict `UNKNOWN`, instead of `PASS`, for empty exports or unsupported or
+unmodeled PLC routines (including SFC, FBD, and protected or unmodeled AOIs).
+
+**New on `main` (unreleased): Rockwell L5X coverage.** C5 also supports ladder
+`NOP()` and `GT`, Rockwell array tags with constant indices, and based numeric
+literals (`2#`, `8#`, `10#`, `16#`). Dynamic and out-of-bounds array indices and
+invalid based numeric literals are rejected.
 
 **Introduced in `v0.10.0-defense` (Cycle 3).**
 
@@ -726,7 +735,7 @@ Toy model addressing: HMI `10.10.20.5` · PLC `10.10.30.10` · baseline `MOC-000
 - [docs/SYSTEMS_ARCHITECTURE.md](docs/SYSTEMS_ARCHITECTURE.md) — TCB LOC breakdown (`1,660` code LOC), DSSE/Merkle byte layouts, failure modes, and measured benchmarks (`33.37 µs` p50 single-PLC `C1–C4`, `38,705.8 PLCs/sec` at `N=10,000`)
 - [merkle_log.py](merkle_log.py) — RFC 6962 SHA-256 Merkle attestation log (`0x00`/`0x01` domain-separated, `448 B` inclusion proof & `12.40 µs` p50 verify at `N=10,000`)
 - [benchmark/systems_bench.py](benchmark/systems_bench.py) — reproducible latency, fleet scaling, parser MB/s, and Ed25519/ML-DSA-65 crypto budget profiler ([results](benchmark/systems_bench_results.json))
-- [tests/test_determinism_fuzz.py](tests/test_determinism_fuzz.py) & [spec/canonical_vectors.json](spec/canonical_vectors.json) — golden RFC 8785 JCS / DSSE PAE vectors, 200-case key-order invariance fuzzing, 1-bit tamper soundness, XXE hardening, and zero-network guard (part of the `201/201` passing tests on `main`)
+- [tests/test_determinism_fuzz.py](tests/test_determinism_fuzz.py) & [spec/canonical_vectors.json](spec/canonical_vectors.json) — golden RFC 8785 JCS / DSSE PAE vectors, 200-case key-order invariance fuzzing, 1-bit tamper soundness, XXE hardening, and zero-network guard (part of the `249/249` passing tests on `main`)
 - [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) — short operator-facing walkthrough (C3 first)
 - [docs/sample-weekly-drift-report.pdf](docs/sample-weekly-drift-report.pdf) — sample weekly C3 report (Site B)
 - [docs/demo-story.gif](docs/demo-story.gif) — `./demo` narrated story (baseline → change → detect → attest → tamper)
