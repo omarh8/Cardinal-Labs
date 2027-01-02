@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,78 @@ def compute_fingerprint(parts: list[str]) -> str:
     return h.hexdigest()[:8].upper()
 
 
+_BASED_INT_RE = re.compile(r"^([+-]?)(2|8|10|16)#([0-9A-Fa-f_]+)$")
+
+
+def parse_based_int(raw: str) -> int | None:
+    """Parse an IEC 61131-3 / Rockwell based integer literal (2#, 8#, 10#, 16#).
+
+    Supports optional leading sign and underscore digit separators (e.g.
+    8#00_000_002_322, 2#0000_0001, 16#FFFF_FFFF). Returns None if
+    the input is not a valid based integer literal.
+    """
+    s = raw.strip()
+    m = _BASED_INT_RE.match(s)
+    if not m:
+        return None
+    sign, base_s, digits_raw = m.groups()
+    digits = digits_raw.replace("_", "")
+    if not digits:
+        return None
+    try:
+        val = int(digits, int(base_s))
+    except ValueError:
+        return None
+    return -val if sign == "-" else val
+
+
+
+_ROCKWELL_ESC = {
+    "$": 0x24, "'": 0x27, "L": 0x0A, "l": 0x0A,
+    "N": 0x0A, "n": 0x0A, "P": 0x0C, "p": 0x0C,
+    "R": 0x0D, "r": 0x0D, "T": 0x09, "t": 0x09,
+}
+
+
+def parse_rockwell_ascii_int(raw: str) -> int | None:
+    """Parse a Rockwell ASCII-radix integer literal (e.g. "'$00$00$00$00'", "'ABCD'") into an int."""
+    s = raw.strip()
+    if len(s) < 3 or not (s.startswith("'") and s.endswith("'")):
+        return None
+    body = s[1:-1]
+    out: list[int] = []
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "$":
+            if i + 1 >= n:
+                return None
+            nxt = body[i + 1]
+            if nxt in _ROCKWELL_ESC:
+                out.append(_ROCKWELL_ESC[nxt])
+                i += 2
+            elif i + 2 < n:
+                try:
+                    out.append(int(body[i + 1 : i + 3], 16))
+                except ValueError:
+                    return None
+                i += 3
+            else:
+                return None
+        else:
+            code = ord(ch)
+            if code > 0xFF:
+                return None
+            out.append(code)
+            i += 1
+    if not (1 <= len(out) <= 8):
+        return None
+    val = 0
+    for b in out:
+        val = (val << 8) | b
+    return val
+
 def parse_scalar(raw: str | int | float | bool):
     """Parse a scalar tag value into int, float, or str (keeping booleans as 1/0 if numeric)."""
     if isinstance(raw, bool):
@@ -90,6 +163,9 @@ def parse_scalar(raw: str | int | float | bool):
         return 1
     if low == "false":
         return 0
+    based = parse_based_int(s)
+    if based is not None:
+        return based
     try:
         if "." not in s and "e" not in low:
             return int(s)

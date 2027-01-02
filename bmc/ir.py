@@ -11,12 +11,14 @@ DOCTYPE/ENTITY declarations (XXE protection).
 from __future__ import annotations
 
 import hashlib
+import itertools
+import math
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from parsers.common import ParseError, local_name, parse_scalar, safe_parse_xml
+from parsers.common import ParseError, local_name, parse_based_int, parse_rockwell_ascii_int, parse_scalar, safe_parse_xml
 
 from .ast_nodes import (
     AoiCallStmt,
@@ -110,6 +112,60 @@ class _AOIDef:
     params: tuple[_AOIParam, ...]
     local_tags: tuple[tuple[str, VarType, Any, bool, str], ...]
     statements: tuple[Stmt, ...]
+    unmodeled_locals: tuple[tuple[str, str], ...] = ()
+    local_array_bases: tuple[str, ...] = ()
+
+
+_BASED_PREFIX_RE = re.compile(r"^[+-]?(?:2|8|10|16)#")
+_SUBSCRIPT_RE = re.compile(r"\[([^\[\]]*)\]")
+
+
+def _validate_tag_ref(raw: str) -> str:
+    """Validate and normalize a PLC tag reference (including constant array subscripts).
+
+    Raises ParseError on dynamic/variable or negative array indices so the
+    verifier fails closed rather than treating Arr[i] as an independent scalar.
+    """
+    s = raw.strip()
+    if "[" not in s and "]" not in s:
+        return s
+    # Verify balanced brackets with no nesting
+    depth = 0
+    for ch in s:
+        if ch == "[":
+            depth += 1
+            if depth > 1:
+                raise ParseError(f"nested array subscript is not supported: {s!r}")
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                raise ParseError(f"unbalanced array subscript in tag reference: {s!r}")
+    if depth != 0:
+        raise ParseError(f"unbalanced array subscript in tag reference: {s!r}")
+
+    def _norm_sub(m: re.Match[str]) -> str:
+        inner = m.group(1).strip()
+        if not inner:
+            raise ParseError(f"empty array subscript in tag reference: {s!r}")
+        parts = [p.strip() for p in inner.split(",")]
+        norm_indices: list[str] = []
+        for p in parts:
+            bval = parse_based_int(p)
+            if bval is not None:
+                idx = bval
+            else:
+                try:
+                    idx = int(p)
+                except ValueError:
+                    raise ParseError(
+                        f"dynamic or non-constant array index is not supported: {s!r}"
+                    ) from None
+            if idx < 0:
+                raise ParseError(f"negative array index is not supported: {s!r}")
+            norm_indices.append(str(idx))
+        return "[" + ",".join(norm_indices) + "]"
+
+    return _SUBSCRIPT_RE.sub(_norm_sub, s)
 
 
 def _parse_rll_atom(arg: str) -> Expr:
@@ -119,12 +175,17 @@ def _parse_rll_atom(arg: str) -> Expr:
         return LitExpr(True)
     if low == "false":
         return LitExpr(False)
+    based = parse_based_int(s)
+    if based is not None:
+        return LitExpr(based)
+    if _BASED_PREFIX_RE.match(s):
+        raise ParseError(f"invalid based integer literal: {s!r}")
     try:
         if "." in s:
             return LitExpr(float(s))
         return LitExpr(int(s))
     except ValueError:
-        return VarExpr(s)
+        return VarExpr(_validate_tag_ref(s))
 
 
 def _split_top_level(s: str, sep: str = ",") -> list[str]:
@@ -213,7 +274,7 @@ def _or_exprs(exprs: list[Expr]) -> Expr:
     return acc
 
 
-_CMP_MAP = {"GRT": ">", "GEQ": ">=", "LES": "<", "LEQ": "<=", "EQU": "=", "NEQ": "<>"}
+_CMP_MAP = {"GRT": ">", "GT": ">", "GEQ": ">=", "LES": "<", "LEQ": "<=", "EQU": "=", "NEQ": "<>"}
 
 
 def _rll_arity(op: str, payload: list[str], n: int) -> None:
@@ -239,10 +300,12 @@ def _compile_rll_sequence(
                     branch_conds.append(bc)
             if branch_conds:
                 cond = _or_exprs(branch_conds)
+        elif op == "NOP":
+            _rll_arity(op, payload, 0)
         elif op == "XIC":
-            cond = _and_exprs([cond, VarExpr(payload[0])])
+            cond = _and_exprs([cond, VarExpr(_validate_tag_ref(payload[0]))])
         elif op == "XIO":
-            cond = _and_exprs([cond, UnaryExpr("NOT", VarExpr(payload[0]))])
+            cond = _and_exprs([cond, UnaryExpr("NOT", VarExpr(_validate_tag_ref(payload[0])))])
         elif op in _CMP_MAP:
             _rll_arity(op, payload, 2)
             cond = _and_exprs([cond, BinExpr(_CMP_MAP[op], _parse_rll_atom(payload[0]), _parse_rll_atom(payload[1]))])
@@ -259,22 +322,22 @@ def _compile_rll_sequence(
             ])
             cond = _and_exprs([cond, lim])
         elif op == "OTE":
-            stmts.append(AssignStmt(target=payload[0], expr=cond))
+            stmts.append(AssignStmt(target=_validate_tag_ref(payload[0]), expr=cond))
         elif op == "OTL":
-            stmts.append(LatchStmt(target=payload[0], cond=cond, latch_value=True))
+            stmts.append(LatchStmt(target=_validate_tag_ref(payload[0]), cond=cond, latch_value=True))
         elif op == "OTU":
-            stmts.append(LatchStmt(target=payload[0], cond=cond, latch_value=False))
+            stmts.append(LatchStmt(target=_validate_tag_ref(payload[0]), cond=cond, latch_value=False))
         elif op == "MOV":
-            stmts.append(IfStmt(branches=((cond, (AssignStmt(payload[1], _parse_rll_atom(payload[0])),)),)))
+            stmts.append(IfStmt(branches=((cond, (AssignStmt(_validate_tag_ref(payload[1]), _parse_rll_atom(payload[0])),)),)))
         elif op in ("ADD", "SUB", "MUL", "DIV", "MOD"):
             _rll_arity(op, payload, 3)
             sym = {"ADD": "+", "SUB": "-", "MUL": "*", "DIV": "/", "MOD": "MOD"}[op]
             expr = BinExpr(sym, _parse_rll_atom(payload[0]), _parse_rll_atom(payload[1]))
-            stmts.append(IfStmt(branches=((cond, (AssignStmt(payload[2], expr),)),)))
+            stmts.append(IfStmt(branches=((cond, (AssignStmt(_validate_tag_ref(payload[2]), expr),)),)))
         elif op == "CPT":
             # CPT(Dest, Expression): expression uses ST operator syntax.
             _rll_arity(op, payload, 2)
-            stmts.append(IfStmt(branches=((cond, (AssignStmt(payload[0], parse_st_expr(payload[1])),)),)))
+            stmts.append(IfStmt(branches=((cond, (AssignStmt(_validate_tag_ref(payload[0]), parse_st_expr(payload[1])),)),)))
         elif op == "TON":
             name = payload[0]
             pt = int(payload[1])
@@ -388,14 +451,35 @@ def _default_for_type(vtype: VarType) -> bool | int | float:
     return 0
 
 
+_SCALAR_PLC_TYPES = {
+    "BOOL", "BIT",
+    "SINT", "INT", "DINT", "LINT",
+    "USINT", "UINT", "UDINT", "ULINT",
+    "REAL", "LREAL", "FLOAT", "DOUBLE",
+}
+_BUILTIN_FB_TYPES = {"TIMER", "COUNTER"}
+_MAX_EAGER_ARRAY_ELEMS = 128
+
+
 def _coerce_initial(val: Any, vtype: VarType) -> bool | int | float:
     if val is None:
         return _default_for_type(vtype)
-    if vtype == "BOOL":
-        return bool(val)
-    if vtype == "REAL":
-        return float(val)
-    return int(val)
+    if isinstance(val, str):
+        parsed = parse_scalar(val)
+        if not isinstance(parsed, str):
+            val = parsed
+        elif vtype == "INT":
+            ascii_val = parse_rockwell_ascii_int(val)
+            if ascii_val is not None:
+                val = ascii_val
+    try:
+        if vtype == "BOOL":
+            return bool(val)
+        if vtype == "REAL":
+            return float(val)
+        return int(val)
+    except (ValueError, TypeError) as exc:
+        raise ParseError(f"cannot coerce scalar initial value {val!r} to {vtype}: {exc}") from None
 
 
 def _int_meta(raw_type: str | None) -> dict[str, Any]:
@@ -588,15 +672,14 @@ def _raw_bytes(source: str | bytes | Path) -> bytes:
 
 
 def _match_alias(name: str, aliases: dict[str, str]) -> str | None:
-    """Return the exact alias or the longest aliased prefix of a member path."""
+    """Return the exact alias or the longest aliased prefix of a member/array path."""
     if name in aliases:
         return name
-    end = name.rfind(".")
-    while end > 0:
-        prefix = name[:end]
-        if prefix in aliases:
-            return prefix
-        end = name.rfind(".", 0, end)
+    for idx in range(len(name) - 1, 0, -1):
+        if name[idx] in (".", "["):
+            prefix = name[:idx]
+            if prefix in aliases:
+                return prefix
     return None
 
 
@@ -625,10 +708,15 @@ class _StructuredAliasMap(dict[str, str]):
         self.local = local or {}
         self.shadowed = shadowed or set()
 
+    def __bool__(self) -> bool:
+        return bool(len(self) or self.local)
+
     def get(self, name: str, default: Any = None) -> Any:
-        if name in self.local:
-            return self.local[name]
-        if name.split(".", 1)[0] in self.shadowed:
+        matched_local = _match_alias(name, self.local)
+        if matched_local is not None:
+            return self.local[matched_local] + name[len(matched_local):]
+        root_ident = name.split(".", 1)[0].split("[", 1)[0]
+        if root_ident in self.shadowed:
             return default
         matched = _match_alias(name, self)
         if matched is not None:
@@ -871,12 +959,49 @@ def _parse_l5x_datatypes(dt_container: Any) -> dict[str, list[_UDTMember]]:
     return udts
 
 
-def _extract_decorated_struct_values(tag_el: Any) -> dict[str, Any]:
-    """Extract dotted member initial values from L5X Decorated <Structure> data."""
+def _parse_dimensions(dim_attr: str | None) -> tuple[int, ...]:
+    if not dim_attr or not dim_attr.strip():
+        return ()
+    parts = [p for p in re.split(r"[,\s]+", dim_attr.strip()) if p]
+    dims: list[int] = []
+    for p in parts:
+        try:
+            d = int(p)
+        except ValueError:
+            raise ParseError(f"invalid L5X array Dimensions attribute: {dim_attr!r}") from None
+        if d <= 0:
+            raise ParseError(f"non-positive L5X array dimension in {dim_attr!r}")
+        dims.append(d)
+    return tuple(dims)
+
+
+def _normalize_index_attr(raw_idx: str) -> str:
+    s = raw_idx.strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1]
+    parts = [str(int(p.strip())) for p in s.split(",") if p.strip()]
+    return "[" + ",".join(parts) + "]"
+
+
+def _parse_l5k_flat_array(text: str) -> list[str] | None:
+    s = text.strip()
+    if not (s.startswith("[") and s.endswith("]")):
+        return None
+    inner = s[1:-1].strip()
+    if not inner:
+        return []
+    # Bail out on nested structures/arrays or string literals
+    if "[" in inner or "]" in inner or "'" in inner or '"' in inner:
+        return None
+    return [p.strip() for p in inner.split(",") if p.strip()]
+
+
+def _extract_decorated_struct_values(tag_el: Any, data_tag: str = "Data") -> dict[str, Any]:
+    """Extract dotted member -> scalar value from L5X Decorated <Structure> data."""
     vals: dict[str, Any] = {}
 
-    def walk_struct(el: Any, prefix: str) -> None:
-        for ch in el:
+    def walk_struct(struct_el: Any, prefix: str) -> None:
+        for ch in struct_el:
             cname = local_name(ch.tag)
             if cname == "DataValueMember" and "Name" in ch.attrib and "Value" in ch.attrib:
                 key = f"{prefix}.{ch.attrib['Name']}" if prefix else ch.attrib["Name"]
@@ -886,10 +1011,72 @@ def _extract_decorated_struct_values(tag_el: Any) -> dict[str, Any]:
                 walk_struct(ch, sub_prefix)
 
     for sub in tag_el:
-        if local_name(sub.tag) == "Data":
+        if local_name(sub.tag) == data_tag:
             for ch in sub:
                 if local_name(ch.tag) == "Structure":
                     walk_struct(ch, "")
+    return vals
+
+
+def _extract_scalar_data_value(tag_el: Any, vtype: VarType, data_tag: str = "Data") -> Any:
+    """Extract scalar initial value preferring Decorated <DataValue>, falling back to L5K."""
+    decorated_val: Any = None
+    has_decorated = False
+    l5k_val: Any = None
+    has_l5k = False
+    for sub in tag_el:
+        if local_name(sub.tag) != data_tag:
+            continue
+        fmt = sub.attrib.get("Format", "").strip().lower()
+        for dv in sub.iter():
+            if local_name(dv.tag) == "DataValue" and "Value" in dv.attrib:
+                decorated_val = _coerce_initial(parse_scalar(dv.attrib["Value"]), vtype)
+                has_decorated = True
+        if not has_decorated and fmt in ("", "l5k") and sub.text and sub.text.strip():
+            raw_txt = sub.text.strip()
+            if not raw_txt.startswith("[") and not raw_txt.startswith("'"):
+                l5k_val = _coerce_initial(parse_scalar(raw_txt), vtype)
+                has_l5k = True
+    if has_decorated:
+        return decorated_val
+    if has_l5k:
+        return l5k_val
+    return _default_for_type(vtype)
+
+
+def _extract_scalar_array_values(
+    tag_el: Any,
+    vtype: VarType,
+    dims: tuple[int, ...],
+    data_tag: str = "Data",
+) -> dict[str, Any]:
+    """Extract index-keyed ('[0]', '[1,2]') scalar values from Decorated <Array> or L5K."""
+    vals: dict[str, Any] = {}
+    has_decorated = False
+    for sub in tag_el:
+        if local_name(sub.tag) != data_tag:
+            continue
+        for arr_el in sub:
+            if local_name(arr_el.tag) != "Array":
+                continue
+            has_decorated = True
+            for elem in arr_el:
+                if local_name(elem.tag) == "Element" and "Index" in elem.attrib and "Value" in elem.attrib:
+                    idx_key = _normalize_index_attr(elem.attrib["Index"])
+                    vals[idx_key] = _coerce_initial(parse_scalar(elem.attrib["Value"]), vtype)
+    if has_decorated:
+        return vals
+    for sub in tag_el:
+        if local_name(sub.tag) != data_tag:
+            continue
+        if sub.attrib.get("Format", "").strip().lower() in ("", "l5k") and sub.text:
+            flat = _parse_l5k_flat_array(sub.text)
+            if flat is not None:
+                all_indices = list(itertools.product(*(range(d) for d in dims)))
+                for coords, raw_v in zip(all_indices, flat):
+                    idx_key = "[" + ",".join(str(c) for c in coords) + "]"
+                    vals[idx_key] = _coerce_initial(parse_scalar(raw_v), vtype)
+                break
     return vals
 
 
@@ -903,6 +1090,7 @@ def _expand_udt_tag(
     parent_is_safety: bool,
     seen_types: list[str],
     member_prefix: str = "",
+    unmodeled_tags: dict[str, str] | None = None,
 ) -> None:
     if dt_name in seen_types:
         chain = " -> ".join(seen_types + [dt_name])
@@ -924,7 +1112,11 @@ def _expand_udt_tag(
                 is_safety,
                 seen_types + [dt_name],
                 rel_path,
+                unmodeled_tags=unmodeled_tags,
             )
+        elif m.raw_type.upper() not in _SCALAR_PLC_TYPES:
+            if m.raw_type.upper() not in _BUILTIN_FB_TYPES and unmodeled_tags is not None:
+                unmodeled_tags[full_name] = m.raw_type
         else:
             vtype = _map_plc_type(m.raw_type)
             init = _wrap_initial(_coerce_initial(struct_vals.get(rel_path, m.default), vtype), m.raw_type)
@@ -940,9 +1132,12 @@ def _expand_udt_tag(
             )
 
 
-def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
+def _parse_l5x_aois(
+    aoi_container: Any,
+    udt_defs: dict[str, list[_UDTMember]] | None = None,
+) -> dict[str, _AOIDef]:
     """Parse L5X <AddOnInstructionDefinitions> in two passes (headers first, then bodies)."""
-    raw_els: list[tuple[str, Any, tuple[_AOIParam, ...], tuple[tuple[str, VarType, Any, bool], ...]]] = []
+    raw_els: list[tuple[str, Any, tuple[_AOIParam, ...], tuple[tuple[str, VarType, Any, bool, str], ...], tuple[tuple[str, str], ...], tuple[str, ...]]] = []
     stubs: dict[str, _AOIDef] = {}
 
     for aoi_el in aoi_container:
@@ -953,6 +1148,8 @@ def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
             continue
         params: list[_AOIParam] = []
         local_tags: list[tuple[str, VarType, Any, bool, str]] = []
+        unmodeled_locals: list[tuple[str, str]] = []
+        local_array_bases: list[str] = []
         for sub in aoi_el:
             sname = local_name(sub.tag)
             if sname == "Parameters":
@@ -965,13 +1162,13 @@ def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
                     usage = p_el.attrib.get("Usage", "Input").strip().lower()
                     raw_type = p_el.attrib.get("DataType", "BOOL")
                     pdesc = ""
-                    pdefault: Any = None
                     for pc in p_el:
-                        pcn = local_name(pc.tag)
-                        if pcn == "Description" and pc.text:
+                        if local_name(pc.tag) == "Description" and pc.text:
                             pdesc = pc.text.strip()
-                        elif pcn == "DefaultData" and pc.text and pc.text.strip():
-                            pdefault = parse_scalar(pc.text.strip())
+                    pdefault: Any = None
+                    if raw_type.upper() in _SCALAR_PLC_TYPES and not p_el.attrib.get("Dimensions"):
+                        vtype = _map_plc_type(raw_type)
+                        pdefault = _extract_scalar_data_value(p_el, vtype, data_tag="DefaultData")
                     is_safety = "[SAFETY]" in pdesc.upper()
                     params.append(_AOIParam(name=pname, usage=usage, raw_type=raw_type, default=pdefault, is_safety=is_safety))
             elif sname == "LocalTags":
@@ -982,23 +1179,60 @@ def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
                     if not ltname:
                         continue
                     lt_raw = lt_el.attrib.get("DataType", "INT")
-                    vtype = _map_plc_type(lt_raw)
                     ltdesc = ""
-                    ltdefault: Any = _default_for_type(vtype)
                     for ltc in lt_el:
-                        ltcn = local_name(ltc.tag)
-                        if ltcn == "Description" and ltc.text:
+                        if local_name(ltc.tag) == "Description" and ltc.text:
                             ltdesc = ltc.text.strip()
-                        elif ltcn == "DefaultData" and ltc.text and ltc.text.strip():
-                            ltdefault = _coerce_initial(parse_scalar(ltc.text.strip()), vtype)
-                    local_tags.append((ltname, vtype, _wrap_initial(ltdefault, lt_raw), "[SAFETY]" in ltdesc.upper(), lt_raw))
+                    lt_safety = "[SAFETY]" in ltdesc.upper()
+                    dims = _parse_dimensions(lt_el.attrib.get("Dimensions"))
+                    if dims:
+                        if lt_raw.upper() in _SCALAR_PLC_TYPES and math.prod(dims) <= _MAX_EAGER_ARRAY_ELEMS:
+                            vtype = _map_plc_type(lt_raw)
+                            elem_vals = _extract_scalar_array_values(lt_el, vtype, dims, data_tag="DefaultData")
+                            local_array_bases.append(ltname)
+                            for coords in itertools.product(*(range(d) for d in dims)):
+                                idx_key = "[" + ",".join(str(c) for c in coords) + "]"
+                                iv = elem_vals.get(idx_key, _default_for_type(vtype))
+                                local_tags.append((f"{ltname}{idx_key}", vtype, _wrap_initial(iv, lt_raw), lt_safety, lt_raw))
+                        else:
+                            unmodeled_locals.append((ltname, f"{lt_raw}[{','.join(map(str, dims))}]"))
+                    elif lt_raw.upper() in _SCALAR_PLC_TYPES:
+                        vtype = _map_plc_type(lt_raw)
+                        ltdefault = _extract_scalar_data_value(lt_el, vtype, data_tag="DefaultData")
+                        local_tags.append((ltname, vtype, _wrap_initial(ltdefault, lt_raw), lt_safety, lt_raw))
+                    elif udt_defs and lt_raw in udt_defs:
+                        struct_vals = _extract_decorated_struct_values(lt_el, data_tag="DefaultData")
+                        expanded_udt: dict[str, VarDecl] = {}
+                        udt_unm: dict[str, str] = {}
+                        _expand_udt_tag(
+                            ltname, lt_raw, udt_defs, struct_vals,
+                            expanded_udt, False, lt_safety, [],
+                            unmodeled_tags=udt_unm,
+                        )
+                        local_array_bases.append(ltname)
+                        for ename, decl in expanded_udt.items():
+                            # Map back raw_type for int_meta via bit width or default
+                            local_tags.append((ename, decl.var_type, decl.initial, decl.is_safety, ""))
+                        for unm_k, unm_t in udt_unm.items():
+                            unmodeled_locals.append((unm_k, unm_t))
+                    elif lt_raw.upper() in _BUILTIN_FB_TYPES:
+                        continue
+                    else:
+                        unmodeled_locals.append((ltname, lt_raw))
 
-        stub = _AOIDef(name=aoi_name, params=tuple(params), local_tags=tuple(local_tags), statements=())
+        stub = _AOIDef(
+            name=aoi_name,
+            params=tuple(params),
+            local_tags=tuple(local_tags),
+            statements=(),
+            unmodeled_locals=tuple(unmodeled_locals),
+            local_array_bases=tuple(local_array_bases),
+        )
         stubs[aoi_name.upper()] = stub
-        raw_els.append((aoi_name, aoi_el, tuple(params), tuple(local_tags)))
+        raw_els.append((aoi_name, aoi_el, tuple(params), tuple(local_tags), tuple(unmodeled_locals), tuple(local_array_bases)))
 
     aois: dict[str, _AOIDef] = {}
-    for aoi_name, aoi_el, params_t, locals_t in raw_els:
+    for aoi_name, aoi_el, params_t, locals_t, unm_t, arr_bases_t in raw_els:
         stmts: list[Stmt] = []
         for sub in aoi_el:
             if local_name(sub.tag) != "Routines":
@@ -1024,6 +1258,8 @@ def _parse_l5x_aois(aoi_container: Any) -> dict[str, _AOIDef]:
             params=params_t,
             local_tags=locals_t,
             statements=tuple(stmts),
+            unmodeled_locals=unm_t,
+            local_array_bases=arr_bases_t,
         )
     return aois
 
@@ -1047,6 +1283,7 @@ def _inline_aoi_stmts(
     call_stack: list[str],
     instance_prefix: str = "",
     global_aliases: dict[str, str] | None = None,
+    unmodeled_tags: dict[str, str] | None = None,
 ) -> list[Stmt]:
     """Deterministically inline L5X AOI invocations with instance scoping & cycle detection."""
     out: list[Stmt] = []
@@ -1093,6 +1330,13 @@ def _inline_aoi_stmts(
                         is_safety=p.is_safety,
                         **_int_meta(p.raw_type),
                     )
+            for arr_base in aoi.local_array_bases:
+                rename_map[arr_base] = f"{inst_scope}.{arr_base}"
+            for unm_name, unm_dtype in aoi.unmodeled_locals:
+                scoped_unm = f"{inst_scope}.{unm_name}"
+                rename_map[unm_name] = scoped_unm
+                if unmodeled_tags is not None:
+                    unmodeled_tags[scoped_unm] = unm_dtype
             for lt_name, lt_type, lt_init, lt_safety, lt_raw in aoi.local_tags:
                 scoped = f"{inst_scope}.{lt_name}"
                 rename_map[lt_name] = scoped
@@ -1122,12 +1366,14 @@ def _inline_aoi_stmts(
 
             # Rewrite body references and recursively inline nested AOIs.
             # AOI parameters, locals, and function blocks shadow global aliases.
-            body_map = rename_map
-            if global_aliases:
-                shadowed = {p.name for p in aoi.params}
-                shadowed.update(lt[0] for lt in aoi.local_tags)
-                shadowed.update(fb_names)
-                body_map = _StructuredAliasMap(global_aliases, local=rename_map, shadowed=shadowed)
+            shadowed = {p.name for p in aoi.params}
+            shadowed.update(lt[0].split("[", 1)[0] for lt in aoi.local_tags)
+            shadowed.update(aoi.local_array_bases)
+            shadowed.update(u[0] for u in aoi.unmodeled_locals)
+            shadowed.update(fb_names)
+            body_map: dict[str, str] = _StructuredAliasMap(
+                global_aliases or {}, local=rename_map, shadowed=shadowed
+            )
             rewritten_body = [_rewrite_stmt_aliases(st, body_map) for st in aoi.statements]
             inlined_body = _inline_aoi_stmts(
                 rewritten_body,
@@ -1136,6 +1382,7 @@ def _inline_aoi_stmts(
                 call_stack + [aoi.name],
                 instance_prefix=f"{inst_scope}.",
                 global_aliases=global_aliases,
+                unmodeled_tags=unmodeled_tags,
             )
             expanded.extend(inlined_body)
 
@@ -1155,10 +1402,10 @@ def _inline_aoi_stmts(
                 out.append(IfStmt(branches=((s.cond, tuple(expanded)),)))
         elif isinstance(s, IfStmt):
             new_branches = tuple(
-                (cond, tuple(_inline_aoi_stmts(body, aoi_defs, variables, call_stack, instance_prefix, global_aliases)))
+                (cond, tuple(_inline_aoi_stmts(body, aoi_defs, variables, call_stack, instance_prefix, global_aliases, unmodeled_tags)))
                 for cond, body in s.branches
             )
-            new_else = tuple(_inline_aoi_stmts(s.else_body, aoi_defs, variables, call_stack, instance_prefix, global_aliases))
+            new_else = tuple(_inline_aoi_stmts(s.else_body, aoi_defs, variables, call_stack, instance_prefix, global_aliases, unmodeled_tags))
             out.append(IfStmt(branches=new_branches, else_body=new_else))
         else:
             out.append(s)
@@ -1170,6 +1417,10 @@ def _parse_l5x_tags_container(
     variables: dict[str, VarDecl],
     raw_aliases: dict[str, str],
     udt_defs: dict[str, list[_UDTMember]] | None = None,
+    *,
+    array_dims: dict[str, tuple[int, ...]] | None = None,
+    large_arrays: dict[str, tuple[str, tuple[int, ...], dict[str, Any], bool, bool, int | float | None, int | float | None]] | None = None,
+    unmodeled_tags: dict[str, str] | None = None,
 ) -> None:
     """Parse an L5X <Tags> container (controller-scoped or program-scoped)."""
     for tag_el in tags_el:
@@ -1197,6 +1448,35 @@ def _parse_l5x_tags_container(
             or "[SAFETY]" in desc.upper()
         )
 
+        dims = _parse_dimensions(tag_el.attrib.get("Dimensions"))
+        if dims:
+            if array_dims is not None:
+                array_dims[name] = dims
+            if raw_dtype.upper() in _SCALAR_PLC_TYPES:
+                vtype = _map_plc_type(raw_dtype)
+                elem_vals = _extract_scalar_array_values(tag_el, vtype, dims, data_tag="Data")
+                if math.prod(dims) <= _MAX_EAGER_ARRAY_ELEMS:
+                    for coords in itertools.product(*(range(d) for d in dims)):
+                        idx_key = "[" + ",".join(str(c) for c in coords) + "]"
+                        iv = elem_vals.get(idx_key, _default_for_type(vtype))
+                        elem_name = f"{name}{idx_key}"
+                        variables[elem_name] = VarDecl(
+                            name=elem_name,
+                            var_type=vtype,
+                            initial=_wrap_initial(iv, raw_dtype),
+                            is_input=is_input,
+                            is_safety=is_safety,
+                            min_val=lo,
+                            max_val=hi,
+                            **_int_meta(raw_dtype),
+                        )
+                elif large_arrays is not None:
+                    large_arrays[name] = (raw_dtype, dims, elem_vals, is_input, is_safety, lo, hi)
+                continue
+            if unmodeled_tags is not None:
+                unmodeled_tags[name] = f"{raw_dtype}[{','.join(map(str, dims))}]"
+            continue
+
         if udt_defs and raw_dtype in udt_defs:
             struct_vals = _extract_decorated_struct_values(tag_el)
             _expand_udt_tag(
@@ -1208,26 +1488,30 @@ def _parse_l5x_tags_container(
                 is_input,
                 is_safety,
                 [],
+                unmodeled_tags=unmodeled_tags,
             )
             continue
 
-        vtype = _map_plc_type(raw_dtype)
-        val: Any = _default_for_type(vtype)
-        for sub in tag_el:
-            if local_name(sub.tag) == "Data":
-                for dv in sub.iter():
-                    if local_name(dv.tag) == "DataValue" and "Value" in dv.attrib:
-                        val = _coerce_initial(parse_scalar(dv.attrib["Value"]), vtype)
-        variables[name] = VarDecl(
-            name=name,
-            var_type=vtype,
-            initial=_wrap_initial(val, raw_dtype),
-            is_input=is_input,
-            is_safety=is_safety,
-            min_val=lo,
-            max_val=hi,
-            **_int_meta(raw_dtype),
-        )
+        if raw_dtype.upper() in _SCALAR_PLC_TYPES:
+            vtype = _map_plc_type(raw_dtype)
+            val = _extract_scalar_data_value(tag_el, vtype, data_tag="Data")
+            variables[name] = VarDecl(
+                name=name,
+                var_type=vtype,
+                initial=_wrap_initial(val, raw_dtype),
+                is_input=is_input,
+                is_safety=is_safety,
+                min_val=lo,
+                max_val=hi,
+                **_int_meta(raw_dtype),
+            )
+            continue
+
+        if raw_dtype.upper() in _BUILTIN_FB_TYPES:
+            continue
+
+        if unmodeled_tags is not None:
+            unmodeled_tags[name] = raw_dtype
 
 
 def compile_l5x(
@@ -1251,24 +1535,30 @@ def compile_l5x(
     controller_id = ctrl.attrib.get("Name") or root.attrib.get("TargetName") or "L5X-CONTROLLER"
     variables: dict[str, VarDecl] = {}
     raw_aliases: dict[str, str] = {}
+    array_dims: dict[str, tuple[int, ...]] = {}
+    large_arrays: dict[str, tuple[str, tuple[int, ...], dict[str, Any], bool, bool, int | float | None, int | float | None]] = {}
+    unmodeled_tags: dict[str, str] = {}
     statements: list[Stmt] = []
     raw_logic: list[str] = []
 
-    # First pass: collect UDT <DataTypes> and <AddOnInstructionDefinitions>
+    # First pass: collect UDT <DataTypes> first, then <AddOnInstructionDefinitions>
     udt_defs: dict[str, list[_UDTMember]] = {}
     aoi_defs: dict[str, _AOIDef] = {}
     for child in ctrl:
-        cname = local_name(child.tag)
-        if cname == "DataTypes":
+        if local_name(child.tag) == "DataTypes":
             udt_defs.update(_parse_l5x_datatypes(child))
-        elif cname == "AddOnInstructionDefinitions":
-            aoi_defs.update(_parse_l5x_aois(child))
+    for child in ctrl:
+        if local_name(child.tag) == "AddOnInstructionDefinitions":
+            aoi_defs.update(_parse_l5x_aois(child, udt_defs))
 
     # Second pass: parse controller <Tags> and <Programs>
     for child in ctrl:
         cname = local_name(child.tag)
         if cname == "Tags":
-            _parse_l5x_tags_container(child, variables, raw_aliases, udt_defs)
+            _parse_l5x_tags_container(
+                child, variables, raw_aliases, udt_defs,
+                array_dims=array_dims, large_arrays=large_arrays, unmodeled_tags=unmodeled_tags,
+            )
         elif cname == "Programs":
             for prog in child:
                 if local_name(prog.tag) != "Program":
@@ -1280,7 +1570,10 @@ def compile_l5x(
                 for sub in prog:
                     sname = local_name(sub.tag)
                     if sname == "Tags" and include_program_tags:
-                        _parse_l5x_tags_container(sub, variables, raw_aliases, udt_defs)
+                        _parse_l5x_tags_container(
+                            sub, variables, raw_aliases, udt_defs,
+                            array_dims=array_dims, large_arrays=large_arrays, unmodeled_tags=unmodeled_tags,
+                        )
                     elif sname == "Routines":
                         for idx_r, routine in enumerate(sub):
                             if local_name(routine.tag) != "Routine":
@@ -1330,11 +1623,44 @@ def compile_l5x(
     if _stmts_contain_aoi(statements):
         coverage_issues.extend(l5x_aoi_issues(root, statements, aoi_defs))
         statements = _inline_aoi_stmts(
-            statements, aoi_defs, variables, [], global_aliases=resolved_aliases
+            statements, aoi_defs, variables, [], global_aliases=resolved_aliases, unmodeled_tags=unmodeled_tags
         )
 
     written, read, inferred = _collect_written_and_read(statements)
     for name in sorted(written | read):
+        # Fail closed if executable logic references an unmodeled tag type (e.g., STRING, DT, non-scalar struct)
+        matched_unm = _match_alias(name, unmodeled_tags)
+        if matched_unm is not None:
+            coverage_issues.append(
+                f"L5X tag {matched_unm!r}: unsupported DataType {unmodeled_tags[matched_unm]!r} is referenced in logic"
+            )
+        # Validate constant array subscripts against declared Dimensions (and lazily materialize large arrays)
+        if "[" in name:
+            base_arr = name.split("[", 1)[0]
+            if base_arr in array_dims:
+                m_sub = _SUBSCRIPT_RE.search(name)
+                if m_sub:
+                    coords = tuple(int(c.strip()) for c in m_sub.group(1).split(","))
+                    dims = array_dims[base_arr]
+                    if len(coords) != len(dims) or any(c < 0 or c >= d for c, d in zip(coords, dims)):
+                        raise ParseError(
+                            f"array index out of bounds for {base_arr} (dimensions {dims}): {name!r}"
+                        )
+                    if name not in variables and base_arr in large_arrays:
+                        la_raw, _, la_vals, la_in, la_saf, la_lo, la_hi = large_arrays[base_arr]
+                        la_vt = _map_plc_type(la_raw)
+                        idx_key = "[" + ",".join(str(c) for c in coords) + "]"
+                        iv = la_vals.get(idx_key, _default_for_type(la_vt))
+                        variables[name] = VarDecl(
+                            name=name,
+                            var_type=la_vt,
+                            initial=_wrap_initial(iv, la_raw),
+                            is_input=la_in,
+                            is_safety=la_saf,
+                            min_val=la_lo,
+                            max_val=la_hi,
+                            **_int_meta(la_raw),
+                        )
         if name not in variables:
             vt = inferred.get(name, "BOOL")
             variables[name] = VarDecl(
